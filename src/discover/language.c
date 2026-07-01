@@ -177,6 +177,7 @@ static const ext_entry_t EXT_TABLE[] = {
     /* Markdown */
     {".md", CBM_LANG_MARKDOWN},
     {".mdx", CBM_LANG_MARKDOWN},
+    {".markdown", CBM_LANG_MARKDOWN},
 
     /* MATLAB */
     {".m", CBM_LANG_MATLAB},

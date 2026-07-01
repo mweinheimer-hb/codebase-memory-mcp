@@ -407,6 +407,10 @@ TEST(lang_ext_mdx) {
     ASSERT_EQ(cbm_language_for_extension(".mdx"), CBM_LANG_MARKDOWN);
     PASS();
 }
+TEST(lang_ext_markdown_long) {
+    ASSERT_EQ(cbm_language_for_extension(".markdown"), CBM_LANG_MARKDOWN);
+    PASS();
+}
 TEST(lang_ext_makefile) {
     ASSERT_EQ(cbm_language_for_extension(".mk"), CBM_LANG_MAKEFILE);
     PASS();
@@ -1158,6 +1162,7 @@ SUITE(language) {
     RUN_TEST(lang_ext_svg);
     RUN_TEST(lang_ext_markdown);
     RUN_TEST(lang_ext_mdx);
+    RUN_TEST(lang_ext_markdown_long);
     RUN_TEST(lang_ext_makefile);
     RUN_TEST(lang_ext_cmake);
     RUN_TEST(lang_ext_protobuf);
