@@ -888,6 +888,12 @@ static int register_and_link_def(cbm_pipeline_ctx_t *ctx, const CBMDefinition *d
             cbm_gbuf_insert_edge(ctx->gbuf, parent->id, def_node->id, "DEFINES_METHOD", "{}");
         }
     }
+    if (def->parent_class && strcmp(def->label, "Section") == 0) {
+        const cbm_gbuf_node_t *parent = cbm_gbuf_find_by_qn(ctx->gbuf, def->parent_class);
+        if (parent && def_node) {
+            cbm_gbuf_insert_edge(ctx->gbuf, parent->id, def_node->id, "CONTAINS_SECTION", "{}");
+        }
+    }
     return edges;
 }
 

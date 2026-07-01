@@ -3193,6 +3193,30 @@ char *cbm_md_heading_name(CBMArena *a, TSNode node, const char *kind, const char
     return trim_heading_name(name);
 }
 
+// Push a markdown heading as a Section nested under parent_qn (the enclosing
+// Document/Section QN), or flat (matching the pre-nesting formula) when
+// parent_qn is NULL. Returns the heading's own QN, so the caller can use it
+// as the enclosing scope for the heading's nested content.
+static const char *push_markdown_heading_def(CBMExtractCtx *ctx, TSNode node, char *name,
+                                              const char *parent_qn) {
+    CBMArena *a = ctx->arena;
+    const char *safe_name = qn_safe_segment(a, name);
+    const char *qn = parent_qn ? cbm_arena_sprintf(a, "%s.%s", parent_qn, safe_name)
+                               : cbm_fqn_compute(a, ctx->project, ctx->rel_path, safe_name);
+    CBMDefinition def;
+    memset(&def, 0, sizeof(def));
+    def.name = name;
+    def.qualified_name = qn;
+    def.label = "Section";
+    def.parent_class = parent_qn;
+    def.file_path = ctx->rel_path;
+    def.start_line = ts_node_start_point(node).row + TS_LINE_OFFSET;
+    def.end_line = ts_node_end_point(node).row + TS_LINE_OFFSET;
+    def.is_exported = true;
+    cbm_defs_push(&ctx->result->defs, a, def);
+    return qn;
+}
+
 // INI: extract section name from section node.
 static char *find_ini_section_name(CBMArena *a, TSNode node, const char *source) {
     uint32_t nc = ts_node_child_count(node);
@@ -3250,7 +3274,9 @@ static char *find_hcl_block_name(CBMArena *a, TSNode node, const char *source) {
     return name;
 }
 
-// Handle config language class nodes (TOML, INI, XML, Markdown, HCL).
+// Handle config language class nodes (TOML, INI, XML, HCL). Markdown headings
+// are handled earlier, at the `section`-node level in walk_defs (see
+// extract_markdown_section) — a heading is never reached from here.
 // Returns true if handled (caller should return early).
 static bool extract_config_class_def(CBMExtractCtx *ctx, TSNode node, const char *kind) {
     CBMArena *a = ctx->arena;
@@ -3264,13 +3290,6 @@ static bool extract_config_class_def(CBMExtractCtx *ctx, TSNode node, const char
         name = find_ini_section_name(a, node, ctx->source);
     } else if (ctx->language == CBM_LANG_XML && strcmp(kind, "element") == 0) {
         name = find_xml_element_name(a, node, ctx->source);
-    } else if (ctx->language == CBM_LANG_MARKDOWN &&
-               (strcmp(kind, "atx_heading") == 0 || strcmp(kind, "setext_heading") == 0)) {
-        name = cbm_md_heading_name(a, node, kind, ctx->source);
-        // A heading is a Section (a valid label), not a Class — keep the accurate
-        // label rather than degrade it to match a test. The markdown repro asserts
-        // "Class"; that assertion is the inaccurate side and is flagged for review.
-        label = "Section";
     } else if (ctx->language == CBM_LANG_HCL && strcmp(kind, "block") == 0) {
         name = find_hcl_block_name(a, node, ctx->source);
     } else {
@@ -5527,6 +5546,36 @@ static void push_class_body_children(TSNode node, const CBMLangSpec *spec, walk_
     }
 }
 
+// Walk one markdown `section` node's direct children in document order,
+// extracting each heading as a Section nested under the current enclosing
+// scope (the most recently seen heading in THIS section, or the scope
+// passed in for content before any heading — e.g. two adjacent setext
+// headings with no blank line between them share one `section`, and both
+// correctly attach to the same parent this way). Nested `section` children
+// are pushed onto the walk stack with the updated scope so deeper levels
+// resolve on a later pop. A section with no heading at all (the grammar's
+// anonymous wrapper for pre-heading content, or a headingless document)
+// creates no def and transparently passes its enclosing scope through.
+// Other content (paragraph, fenced_code_block, list, table, ...) is not
+// walked further — no other node type is a definition source.
+static void extract_markdown_section(CBMExtractCtx *ctx, TSNode node, walk_defs_frame_t *stack,
+                                     int *top, const char *enclosing_qn) {
+    const char *current_qn = enclosing_qn;
+    uint32_t cc = ts_node_child_count(node);
+    for (uint32_t i = 0; i < cc; i++) {
+        TSNode child = ts_node_child(node, i);
+        const char *kind = ts_node_type(child);
+        if (strcmp(kind, "atx_heading") == 0 || strcmp(kind, "setext_heading") == 0) {
+            char *name = cbm_md_heading_name(ctx->arena, child, kind, ctx->source);
+            if (name && name[0]) {
+                current_qn = push_markdown_heading_def(ctx, child, name, current_qn);
+            }
+        } else if (strcmp(kind, "section") == 0 && *top < CBM_WALK_DEFS_STACK_CAP) {
+            stack[(*top)++] = (walk_defs_frame_t){child, current_qn};
+        }
+    }
+}
+
 // ASCII case-insensitive equality vs a lowercase literal (CFML attribute names
 // are case-insensitive, e.g. NAME / Name / name).
 static bool ascii_ci_equals(const char *s, const char *lower_lit) {
@@ -6050,6 +6099,18 @@ static void walk_defs(CBMExtractCtx *ctx, TSNode root, const CBMLangSpec *spec, 
             continue;
         }
 
+        /* Markdown: the vendored grammar already nests heading + content into
+         * recursive `section` nodes (a level-2 heading's section is a child of
+         * its enclosing level-1 heading's section) — walk that structure
+         * directly instead of letting the generic fallback below flatten it.
+         * "section" is never a class_node_type (markdown_class_types only
+         * lists atx_heading/setext_heading), so this never competes with the
+         * check above regardless of ordering. */
+        if (ctx->language == CBM_LANG_MARKDOWN && strcmp(kind, "section") == 0) {
+            extract_markdown_section(ctx, node, stack, &top, frame.enclosing_class_qn);
+            continue;
+        }
+
         uint32_t count = ts_node_child_count(node);
         for (int i = (int)count - SKIP_CHAR; i >= 0 && top < CBM_WALK_DEFS_STACK_CAP; i--) {
             stack[top++] =
@@ -6098,6 +6159,10 @@ void cbm_extract_definitions(CBMExtractCtx *ctx) {
         if (title && title[0]) {
             mod.name = title;
         }
+        // Seed the walk's enclosing scope with the Document's own QN so
+        // top-level headings get parent_class = Document (a CONTAINS_SECTION
+        // edge from it) instead of landing with no parent at all.
+        ctx->enclosing_class_qn = mod.qualified_name;
     }
 
     cbm_defs_push(&ctx->result->defs, a, mod);

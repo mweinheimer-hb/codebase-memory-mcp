@@ -2721,6 +2721,85 @@ TEST(markdown_frontmatter_malformed_degrades) {
     PASS();
 }
 
+/* --- Markdown Section nesting (CONTAINS_SECTION parent_class chain) --- */
+
+/* Find the Nth (0-based) Section named `name` — needed both because a
+ * heading name can legitimately repeat at different nesting levels, and
+ * because the enclosing Document's derived title (first-heading fallback)
+ * can equal a Section's own name, so matching on label too disambiguates
+ * the Document from the identically-named Section. */
+static const CBMDefinition *find_section_nth(CBMFileResult *r, const char *name, int n) {
+    int seen = 0;
+    for (int i = 0; i < r->defs.count; i++) {
+        if (r->defs.items[i].label && strcmp(r->defs.items[i].label, "Section") == 0 &&
+            r->defs.items[i].name && strcmp(r->defs.items[i].name, name) == 0) {
+            if (seen == n) {
+                return &r->defs.items[i];
+            }
+            seen++;
+        }
+    }
+    return NULL;
+}
+
+TEST(markdown_heading_nesting_three_levels) {
+    CBMFileResult *r = extract("# A\n## B\n### C\n", CBM_LANG_MARKDOWN, "t", "x.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *doc = find_def_by_label(r, "Document");
+    const CBMDefinition *a = find_section_nth(r, "A", 0);
+    const CBMDefinition *b = find_section_nth(r, "B", 0);
+    const CBMDefinition *c = find_section_nth(r, "C", 0);
+    ASSERT_NOT_NULL(doc);
+    ASSERT_NOT_NULL(a);
+    ASSERT_NOT_NULL(b);
+    ASSERT_NOT_NULL(c);
+    /* Top-level heading parents to the Document, not orphaned. */
+    ASSERT_STR_EQ(a->parent_class, doc->qualified_name);
+    ASSERT_STR_EQ(b->parent_class, a->qualified_name);
+    ASSERT_STR_EQ(c->parent_class, b->qualified_name);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_heading_siblings_share_parent) {
+    CBMFileResult *r = extract("# A\n## B1\n## B2\n", CBM_LANG_MARKDOWN, "t", "x.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *a = find_section_nth(r, "A", 0);
+    const CBMDefinition *b1 = find_section_nth(r, "B1", 0);
+    const CBMDefinition *b2 = find_section_nth(r, "B2", 0);
+    ASSERT_NOT_NULL(a);
+    ASSERT_NOT_NULL(b1);
+    ASSERT_NOT_NULL(b2);
+    /* Both level-2 siblings parent to A — neither chains to the other. */
+    ASSERT_STR_EQ(b1->parent_class, a->qualified_name);
+    ASSERT_STR_EQ(b2->parent_class, a->qualified_name);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_duplicate_heading_names_get_distinct_qns) {
+    /* Regression test: before nesting, "Added" under two different versions
+     * collapsed into one node (cbm_gbuf_upsert_node dedups by QN, and every
+     * heading's QN was flat/file-scoped regardless of nesting depth). */
+    CBMFileResult *r =
+        extract("# V1\n## Added\ntext\n# V2\n## Added\ntext\n", CBM_LANG_MARKDOWN, "t", "x.md");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(count_defs_with_label(r, "Section"), 4); /* V1, V2, Added, Added */
+    const CBMDefinition *v1 = find_section_nth(r, "V1", 0);
+    const CBMDefinition *v2 = find_section_nth(r, "V2", 0);
+    const CBMDefinition *added0 = find_section_nth(r, "Added", 0);
+    const CBMDefinition *added1 = find_section_nth(r, "Added", 1);
+    ASSERT_NOT_NULL(v1);
+    ASSERT_NOT_NULL(v2);
+    ASSERT_NOT_NULL(added0);
+    ASSERT_NOT_NULL(added1);
+    ASSERT_STR_NEQ(added0->qualified_name, added1->qualified_name);
+    ASSERT_STR_EQ(added0->parent_class, v1->qualified_name);
+    ASSERT_STR_EQ(added1->parent_class, v2->qualified_name);
+    cbm_free_result(r);
+    PASS();
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  * Python __init__.py Module QN collision regression
  * ═══════════════════════════════════════════════════════════════════ */
@@ -3455,6 +3534,9 @@ SUITE(extraction) {
     RUN_TEST(markdown_frontmatter_block_array);
     RUN_TEST(markdown_frontmatter_toml_variant);
     RUN_TEST(markdown_frontmatter_malformed_degrades);
+    RUN_TEST(markdown_heading_nesting_three_levels);
+    RUN_TEST(markdown_heading_siblings_share_parent);
+    RUN_TEST(markdown_duplicate_heading_names_get_distinct_qns);
 
     /* __init__.py / index.ts Module QN collision regression */
     RUN_TEST(python_init_module_qn_not_collide_with_folder);

@@ -352,6 +352,12 @@ static void process_def(cbm_pipeline_ctx_t *ctx, const CBMDefinition *def, const
             cbm_gbuf_insert_edge(ctx->gbuf, parent->id, node_id, "DEFINES_METHOD", "{}");
         }
     }
+    if (def->parent_class && def->label && strcmp(def->label, "Section") == 0) {
+        const cbm_gbuf_node_t *parent = cbm_gbuf_find_by_qn(ctx->gbuf, def->parent_class);
+        if (parent && node_id > 0) {
+            cbm_gbuf_insert_edge(ctx->gbuf, parent->id, node_id, "CONTAINS_SECTION", "{}");
+        }
+    }
 }
 
 /* Create Channel nodes + EMITS / LISTENS_ON edges for one file's channels.
