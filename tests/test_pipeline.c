@@ -625,6 +625,68 @@ TEST(pipeline_definitions_properties) {
     PASS();
 }
 
+/* Regression test: CBMDefinition.receiver is repurposed to carry pre-
+ * serialized fenced-code/link JSON for markdown Section/Document defs (see
+ * flush_markdown_refs in extract_defs.c) -- but build_def_props originally
+ * never read that field at all, so the data was extracted correctly and
+ * then silently dropped before it ever reached the graph. This indexes a
+ * real markdown file through the full pipeline and checks the properties
+ * that actually land in the store, not just what extraction produced. */
+TEST(pipeline_markdown_frontmatter_and_refs_reach_properties) {
+    char tmpdir[256];
+    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cbm_test_md_props_XXXXXX");
+    if (!cbm_mkdtemp(tmpdir)) {
+        FAIL("failed to create temp dir");
+    }
+
+    char path[512];
+    snprintf(path, sizeof(path), "%s/README.md", tmpdir);
+    FILE *f = fopen(path, "w");
+    ASSERT_NOT_NULL(f);
+    fputs("---\ntitle: My Doc\n---\n"
+          "# Setup\n"
+          "See [the guide](./guide.md).\n"
+          "```python\nprint('hi')\n```\n",
+          f);
+    fclose(f);
+
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/test_md_props.db", tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmpdir, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+
+    cbm_node_t *docs = NULL;
+    int doc_count = 0;
+    ASSERT_EQ(cbm_store_find_nodes_by_label(s, project, "Document", &docs, &doc_count),
+             CBM_STORE_OK);
+    ASSERT_EQ(doc_count, 1);
+    ASSERT_NOT_NULL(docs[0].properties_json);
+    ASSERT_NOT_NULL(strstr(docs[0].properties_json, "\"frontmatter\":{"));
+    ASSERT_NOT_NULL(strstr(docs[0].properties_json, "\"title\":\"My Doc\""));
+    cbm_store_free_nodes(docs, doc_count);
+
+    cbm_node_t *sections = NULL;
+    int section_count = 0;
+    ASSERT_EQ(cbm_store_find_nodes_by_label(s, project, "Section", &sections, &section_count),
+             CBM_STORE_OK);
+    ASSERT_EQ(section_count, 1);
+    ASSERT_NOT_NULL(sections[0].properties_json);
+    ASSERT_NOT_NULL(strstr(sections[0].properties_json, "\"md_refs\":{"));
+    ASSERT_NOT_NULL(strstr(sections[0].properties_json, "\"target\":\"./guide.md\""));
+    ASSERT_NOT_NULL(strstr(sections[0].properties_json, "\"lang\":\"python\""));
+    cbm_store_free_nodes(sections, section_count);
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmpdir);
+    PASS();
+}
+
 /* Node properties must remain VALID JSON even when a definition's serialized
  * properties exceed the fixed 2 KB build buffer. Found on the Linux kernel:
  * 135 nodes (50-param functions with struct-typed signatures) had properties
@@ -6170,6 +6232,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_definitions_function_nodes);
     RUN_TEST(pipeline_definitions_defines_edges);
     RUN_TEST(pipeline_definitions_properties);
+    RUN_TEST(pipeline_markdown_frontmatter_and_refs_reach_properties);
     RUN_TEST(pipeline_def_props_valid_json_when_oversized);
     RUN_TEST(pipeline_edge_props_valid_json);
     /* Complexity propagation pass (Tier B) */

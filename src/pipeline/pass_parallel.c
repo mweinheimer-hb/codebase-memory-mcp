@@ -320,12 +320,20 @@ static void build_def_props(char *buf, size_t bufsize, const CBMDefinition *def)
     size_t pos = (size_t)n;
     /* A Document's `docstring` slot carries pre-serialized frontmatter JSON
      * (see cbm_extract_definitions), not prose — emit it under its own key,
-     * raw/unescaped, instead of quoting it as a "docstring" string. Mirrors
-     * pass_definitions.c — keep both in sync. */
+     * raw/unescaped, instead of quoting it as a "docstring" string. A
+     * Section/Document's `receiver` slot (never otherwise set for these
+     * labels) similarly carries pre-serialized fenced-code/link captures
+     * (see flush_markdown_refs) — emit it as "md_refs", raw/unescaped.
+     * Mirrors pass_definitions.c — keep both in sync. */
+    bool is_md_node = def->label && (strcmp(def->label, "Document") == 0 ||
+                                     strcmp(def->label, "Section") == 0);
     if (def->label && strcmp(def->label, "Document") == 0) {
         append_json_raw(buf, bufsize, &pos, "frontmatter", def->docstring);
     } else {
         append_json_string(buf, bufsize, &pos, "docstring", def->docstring);
+    }
+    if (is_md_node) {
+        append_json_raw(buf, bufsize, &pos, "md_refs", def->receiver);
     }
     append_json_string(buf, bufsize, &pos, "signature", def->signature);
     append_json_string(buf, bufsize, &pos, "return_type", def->return_type);
