@@ -349,7 +349,7 @@ Add to `~/.claude/.mcp.json` (global) or project `.mcp.json`:
 }
 ```
 
-Restart your agent. Verify with `/mcp` — you should see `codebase-memory-mcp` with 14 tools.
+Restart your agent. Verify with `/mcp` — you should see `codebase-memory-mcp` with 15 tools.
 
 </details>
 
@@ -417,8 +417,9 @@ codebase-memory-mcp cli --raw search_graph '{"label": "Function"}' | jq '.result
 | `query_graph` | Execute Cypher-like graph queries (read-only). |
 | `get_graph_schema` | Node/edge counts, relationship patterns, property definitions per label. Run this first. |
 | `get_code_snippet` | Read source code for a function by qualified name. |
-| `get_architecture` | Codebase overview: languages, packages, routes, hotspots, clusters, ADR. |
-| `search_code` | Grep-like text search within indexed project files. |
+| `get_document_section` | Read a Markdown document (or one heading): title, frontmatter, content, nested sections, and the code it documents / docs it links to. |
+| `get_architecture` | Codebase overview: languages, packages, routes, hotspots, clusters, ADR, and Markdown doc coverage. |
+| `search_code` | Grep-like text search within indexed project files (use `file_pattern=*.md` for prose inside docs). |
 | `manage_adr` | CRUD for Architecture Decision Records. |
 | `ingest_traces` | Ingest runtime traces to validate HTTP_CALLS edges. |
 
@@ -426,11 +427,15 @@ codebase-memory-mcp cli --raw search_graph '{"label": "Function"}' | jq '.result
 
 ### Node Labels
 
-`Project`, `Package`, `Folder`, `File`, `Module`, `Class`, `Function`, `Method`, `Interface`, `Enum`, `Type`, `Route`, `Resource`
+`Project`, `Package`, `Folder`, `File`, `Module`, `Class`, `Function`, `Method`, `Interface`, `Enum`, `Type`, `Route`, `Resource`, `Document`, `Section`
+
+`Document` (one per `.md`/`.markdown`/`.mdx` file) and `Section` (a heading and its body, nested by level) make manually-authored documentation first-class in the graph. See [docs/DESIGN-markdown-knowledge.md](docs/DESIGN-markdown-knowledge.md).
 
 ### Edge Types
 
-`CONTAINS_PACKAGE`, `CONTAINS_FOLDER`, `CONTAINS_FILE`, `DEFINES`, `DEFINES_METHOD`, `IMPORTS`, `CALLS`, `HTTP_CALLS`, `ASYNC_CALLS`, `IMPLEMENTS`, `HANDLES`, `USAGE`, `CONFIGURES`, `WRITES`, `MEMBER_OF`, `TESTS`, `USES_TYPE`, `FILE_CHANGES_WITH`
+`CONTAINS_PACKAGE`, `CONTAINS_FOLDER`, `CONTAINS_FILE`, `DEFINES`, `DEFINES_METHOD`, `IMPORTS`, `CALLS`, `HTTP_CALLS`, `ASYNC_CALLS`, `IMPLEMENTS`, `HANDLES`, `USAGE`, `CONFIGURES`, `WRITES`, `MEMBER_OF`, `TESTS`, `USES_TYPE`, `FILE_CHANGES_WITH`, `CONTAINS_SECTION`, `DOCUMENTS`, `LINKS_TO`
+
+`CONTAINS_SECTION` nests a `Document`/`Section` over its child `Section`s; `DOCUMENTS` links a doc to the code it describes; `LINKS_TO` records in-repo Markdown links.
 
 ### Qualified Names
 
@@ -458,6 +463,7 @@ Layered: hardcoded patterns (`.git`, `node_modules`, etc.) → `.gitignore` hier
 codebase-memory-mcp config list                          # show all settings
 codebase-memory-mcp config set auto_index true           # auto-index on session start
 codebase-memory-mcp config set auto_index_limit 50000    # max files for auto-index
+codebase-memory-mcp config set index_markdown false      # skip .md docs (default: true)
 codebase-memory-mcp config reset auto_index              # reset to default
 ```
 
