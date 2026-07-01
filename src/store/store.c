@@ -1659,6 +1659,30 @@ int cbm_store_count_edges_by_type(cbm_store_t *s, const char *project, const cha
     return 0;
 }
 
+int cbm_store_count_distinct_edge_targets(cbm_store_t *s, const char *project, const char *type) {
+    if (!s || !s->db) {
+        return 0;
+    }
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(
+            s->db, "SELECT COUNT(DISTINCT target_id) FROM edges WHERE project = ?1 AND type = ?2;",
+            CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK ||
+        !stmt) {
+        if (stmt) {
+            sqlite3_finalize(stmt);
+        }
+        return 0;
+    }
+    bind_text(stmt, SKIP_ONE, project);
+    bind_text(stmt, ST_COL_2, type);
+    int result = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        result = sqlite3_column_int(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    return result;
+}
+
 int cbm_store_delete_edges_by_project(cbm_store_t *s, const char *project) {
     sqlite3_stmt *stmt = prepare_cached(s, &s->stmt_delete_edges_by_project,
                                         "DELETE FROM edges WHERE project = ?1;");

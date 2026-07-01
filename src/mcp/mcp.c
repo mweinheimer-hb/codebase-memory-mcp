@@ -423,6 +423,17 @@ static const tool_def_t TOOLS[] = {
      "\"type\":\"string\"},\"include_neighbors\":{"
      "\"type\":\"boolean\",\"default\":false}},\"required\":[\"qualified_name\",\"project\"]}"},
 
+    {"get_document_section", "Get document section",
+     "Read a Markdown document (or one of its headings) from the graph: its title, parsed "
+     "frontmatter, captured code/link references, raw content, nested sections, and the code it "
+     "documents (DOCUMENTS edges) / docs it links to (LINKS_TO edges). Omit 'section' for the "
+     "whole document; pass a heading's text or qualified_name for one section. For free-text "
+     "search inside doc prose use search_code with file_pattern=*.md.",
+     "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":"
+     "\"Repo-relative path of the .md/.markdown file\"},\"section\":{\"type\":\"string\","
+     "\"description\":\"Heading text or qualified_name; omit for the whole document\"},"
+     "\"project\":{\"type\":\"string\"}},\"required\":[\"path\",\"project\"]}"},
+
     {"get_graph_schema", "Get graph schema",
      "Get the schema of the knowledge graph (node labels, edge types)",
      "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"}},\"required\":["
@@ -2489,6 +2500,43 @@ static char *handle_get_architecture(cbm_mcp_server_t *srv, const char *args) {
         yyjson_mut_obj_add_val(doc, root, "file_tree", file_tree);
     }
 
+    /* Documentation coverage summary — how much markdown knowledge exists and
+     * how much of it is linked to code. Emitted whenever any Document/Section
+     * nodes or doc edges exist, so it stays silent (no key) for code-only
+     * repos. Label/edge counts honor the path scope (from `schema`);
+     * documented_symbols is project-wide. */
+    {
+        int total_documents = 0;
+        int total_sections = 0;
+        for (int i = 0; i < schema.node_label_count; i++) {
+            if (strcmp(schema.node_labels[i].label, "Document") == 0) {
+                total_documents = schema.node_labels[i].count;
+            } else if (strcmp(schema.node_labels[i].label, "Section") == 0) {
+                total_sections = schema.node_labels[i].count;
+            }
+        }
+        int documents_edges = 0;
+        int links_edges = 0;
+        for (int i = 0; i < schema.edge_type_count; i++) {
+            if (strcmp(schema.edge_types[i].type, "DOCUMENTS") == 0) {
+                documents_edges = schema.edge_types[i].count;
+            } else if (strcmp(schema.edge_types[i].type, "LINKS_TO") == 0) {
+                links_edges = schema.edge_types[i].count;
+            }
+        }
+        if (total_documents > 0 || total_sections > 0 || documents_edges > 0) {
+            yyjson_mut_val *dc = yyjson_mut_obj(doc);
+            yyjson_mut_obj_add_int(doc, dc, "total_documents", total_documents);
+            yyjson_mut_obj_add_int(doc, dc, "total_sections", total_sections);
+            yyjson_mut_obj_add_int(doc, dc, "documents_edges", documents_edges);
+            yyjson_mut_obj_add_int(doc, dc, "links_edges", links_edges);
+            yyjson_mut_obj_add_int(
+                doc, dc, "documented_symbols",
+                cbm_store_count_distinct_edge_targets(store, project, "DOCUMENTS"));
+            yyjson_mut_obj_add_val(doc, root, "doc_coverage", dc);
+        }
+    }
+
     append_cross_repo_summary(doc, root, &schema);
 
     char *json = yy_doc_to_str(doc);
@@ -3714,6 +3762,191 @@ static char *handle_get_code_snippet(cbm_mcp_server_t *srv, const char *args) {
         "symbol not found. Use search_graph(name_pattern=\"...\") first to discover "
         "the exact qualified_name, then pass it to get_code_snippet.",
         true);
+}
+
+/* Append the outgoing edges of `node_id` of a given type as an array of
+ * {qualified_name, label, file_path} objects on `obj` under `key`. */
+static void add_out_edge_targets(cbm_mcp_server_t *srv, yyjson_mut_doc *doc, yyjson_mut_val *obj,
+                                 const char *key, int64_t node_id, const char *edge_type) {
+    cbm_edge_t *edges = NULL;
+    int count = 0;
+    if (cbm_store_find_edges_by_source_type(srv->store, node_id, edge_type, &edges, &count) !=
+            CBM_STORE_OK ||
+        count == 0) {
+        cbm_store_free_edges(edges, count);
+        return;
+    }
+    yyjson_mut_val *arr = yyjson_mut_arr(doc);
+    for (int i = 0; i < count; i++) {
+        cbm_node_t tgt = {0};
+        if (cbm_store_find_node_by_id(srv->store, edges[i].target_id, &tgt) != CBM_STORE_OK) {
+            continue;
+        }
+        yyjson_mut_val *e = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_strcpy(doc, e, "qualified_name",
+                                  tgt.qualified_name ? tgt.qualified_name : "");
+        yyjson_mut_obj_add_strcpy(doc, e, "label", tgt.label ? tgt.label : "");
+        yyjson_mut_obj_add_strcpy(doc, e, "file_path", tgt.file_path ? tgt.file_path : "");
+        yyjson_mut_arr_add_val(arr, e);
+        free_node_contents(&tgt);
+    }
+    yyjson_mut_obj_add_val(doc, obj, key, arr);
+    cbm_store_free_edges(edges, count);
+}
+
+/* Deep-copy the named nested property values (objects/arrays like frontmatter,
+ * md_refs, pending_links — which the scalar-only enrich_node_properties drops)
+ * from a node's properties_json onto `obj`. Returns the parsed doc; caller
+ * frees it AFTER serialization (zero-copy). */
+static yyjson_doc *add_doc_property_blobs(yyjson_mut_doc *doc, yyjson_mut_val *obj,
+                                          const char *properties_json, const char **keys,
+                                          int key_count) {
+    if (!properties_json || !properties_json[0]) {
+        return NULL;
+    }
+    yyjson_doc *pdoc = yyjson_read(properties_json, strlen(properties_json), 0);
+    if (!pdoc) {
+        return NULL;
+    }
+    yyjson_val *root = yyjson_doc_get_root(pdoc);
+    if (!root || !yyjson_is_obj(root)) {
+        yyjson_doc_free(pdoc);
+        return NULL;
+    }
+    for (int i = 0; i < key_count; i++) {
+        yyjson_val *v = yyjson_obj_get(root, keys[i]);
+        if (v) {
+            yyjson_mut_val *copy = yyjson_val_mut_copy(doc, v);
+            if (copy) {
+                yyjson_mut_obj_add_val(doc, obj, keys[i], copy);
+            }
+        }
+    }
+    return pdoc;
+}
+
+/* get_document_section: return a markdown Document (or one of its Sections) —
+ * its title, frontmatter/captured refs, raw content, nested sections, and the
+ * code it documents / docs it links to. */
+static char *handle_get_document_section(cbm_mcp_server_t *srv, const char *args) {
+    char *project = get_project_arg(args);
+    char *path = cbm_mcp_get_string_arg(args, "path");
+    char *section = cbm_mcp_get_string_arg(args, "section"); /* optional */
+
+    if (!path) {
+        free(project);
+        free(section);
+        return cbm_mcp_text_result("path is required", true);
+    }
+
+    cbm_store_t *store = resolve_store(srv, project);
+    if (!store) {
+        char *err = build_project_list_error("project not found or not indexed");
+        char *res = cbm_mcp_text_result(err, true);
+        free(err);
+        free(path);
+        free(section);
+        free(project);
+        return res;
+    }
+    char *not_indexed = verify_project_indexed(store, project);
+    if (not_indexed) {
+        free(path);
+        free(section);
+        free(project);
+        return not_indexed;
+    }
+    const char *effective_project = project ? project : srv->current_project;
+
+    /* All Document/Section nodes for this file share its file_path. Select the
+     * Document (no `section` arg) or the matching Section (by qualified_name
+     * suffix or exact heading name). */
+    cbm_node_t *nodes = NULL;
+    int count = 0;
+    cbm_store_find_nodes_by_file(store, effective_project, path, &nodes, &count);
+
+    cbm_node_t chosen = {0};
+    bool found = false;
+    for (int i = 0; i < count && !found; i++) {
+        const char *label = nodes[i].label ? nodes[i].label : "";
+        if (!section) {
+            if (strcmp(label, "Document") == 0) {
+                copy_node(&nodes[i], &chosen);
+                found = true;
+            }
+        } else if (strcmp(label, "Section") == 0) {
+            const char *qn = nodes[i].qualified_name ? nodes[i].qualified_name : "";
+            const char *nm = nodes[i].name ? nodes[i].name : "";
+            size_t qlen = strlen(qn);
+            size_t slen = strlen(section);
+            bool qn_suffix = qlen >= slen && strcmp(qn + (qlen - slen), section) == 0;
+            if (strcmp(qn, section) == 0 || strcmp(nm, section) == 0 || qn_suffix) {
+                copy_node(&nodes[i], &chosen);
+                found = true;
+            }
+        }
+    }
+    cbm_store_free_nodes(nodes, count);
+
+    if (!found) {
+        free(path);
+        free(section);
+        free(project);
+        return cbm_mcp_text_result(
+            section ? "section not found in that document (try the exact heading text, or omit "
+                      "'section' for the whole document)"
+                    : "no Document node for that path (is it a .md/.markdown file, and is "
+                      "index_markdown enabled?)",
+            true);
+    }
+
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_strcpy(doc, root, "title", chosen.name ? chosen.name : "");
+    yyjson_mut_obj_add_strcpy(doc, root, "path", chosen.file_path ? chosen.file_path : "");
+    yyjson_mut_obj_add_str(doc, root, "label", chosen.label ? chosen.label : "");
+    yyjson_mut_obj_add_int(doc, root, "start_line", chosen.start_line);
+    yyjson_mut_obj_add_int(doc, root, "end_line", chosen.end_line);
+
+    /* Raw content by line range (sandboxed to the project root). */
+    char *root_path = get_project_root(srv, effective_project);
+    char *abs_path = NULL;
+    int end = chosen.end_line > chosen.start_line ? chosen.end_line : chosen.start_line;
+    char *content = resolve_snippet_source(root_path, chosen.file_path, chosen.start_line, end,
+                                           &abs_path);
+    if (content) {
+        char *safe = sanitize_utf8_lossy(content);
+        yyjson_mut_obj_add_strcpy(doc, root, "content", safe ? safe : "");
+        free(safe);
+    }
+    free(content);
+    free(abs_path);
+    free(root_path);
+
+    /* frontmatter + md_refs + any pending_links, straight from properties
+     * (deep-copied — these are nested objects/arrays the scalar-only
+     * enrich_node_properties would drop). */
+    static const char *doc_blob_keys[] = {"frontmatter", "md_refs", "pending_links"};
+    yyjson_doc *props_doc = add_doc_property_blobs(doc, root, chosen.properties_json, doc_blob_keys,
+                                                   3);
+
+    /* Nested sections, documented code, linked docs. */
+    add_out_edge_targets(srv, doc, root, "child_sections", chosen.id, "CONTAINS_SECTION");
+    add_out_edge_targets(srv, doc, root, "documents", chosen.id, "DOCUMENTS");
+    add_out_edge_targets(srv, doc, root, "links", chosen.id, "LINKS_TO");
+
+    char *json = yy_doc_to_str(doc);
+    yyjson_mut_doc_free(doc);
+    yyjson_doc_free(props_doc); /* safe if NULL */
+    free_node_contents(&chosen);
+    free(path);
+    free(section);
+    free(project);
+
+    char *result = cbm_mcp_text_result(json, false);
+    free(json);
+    return result;
 }
 
 /* ── search_code v2: graph-augmented code search ─────────────── */
@@ -5012,6 +5245,9 @@ char *cbm_mcp_handle_tool(cbm_mcp_server_t *srv, const char *tool_name, const ch
     }
     if (strcmp(tool_name, "get_code_snippet") == 0) {
         return handle_get_code_snippet(srv, args_json);
+    }
+    if (strcmp(tool_name, "get_document_section") == 0) {
+        return handle_get_document_section(srv, args_json);
     }
     if (strcmp(tool_name, "search_code") == 0) {
         return handle_search_code(srv, args_json);

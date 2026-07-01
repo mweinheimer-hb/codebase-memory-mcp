@@ -374,6 +374,10 @@ int cbm_store_count_edges(cbm_store_t *s, const char *project);
 /* Count edges of given type. */
 int cbm_store_count_edges_by_type(cbm_store_t *s, const char *project, const char *type);
 
+/* Count DISTINCT target nodes reached by edges of the given type — e.g. how
+ * many distinct code nodes have an incoming DOCUMENTS edge. */
+int cbm_store_count_distinct_edge_targets(cbm_store_t *s, const char *project, const char *type);
+
 /* Delete all edges for a project. */
 int cbm_store_delete_edges_by_project(cbm_store_t *s, const char *project);
 

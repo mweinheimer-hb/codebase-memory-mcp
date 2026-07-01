@@ -8,6 +8,7 @@
 #include "../src/foundation/log.h"
 #include "test_framework.h"
 #include <mcp/mcp.h>
+#include <pipeline/pipeline.h> /* cbm_project_name_from_path */
 #include <store/store.h>
 #include <yyjson/yyjson.h>
 #include <string.h>
@@ -624,6 +625,133 @@ TEST(tool_search_graph_query_honors_file_pattern_issue552) {
     free(inner);
     free(resp);
     cbm_mcp_server_free(srv);
+    PASS();
+}
+
+/* Index a small markdown fixture through the MCP index_repository tool and
+ * return the server (project name via out param). Returns NULL on setup
+ * failure. Caller frees the server and rmtree's tmp_dir. */
+static cbm_mcp_server_t *setup_markdown_mcp(char *tmp_dir, size_t tmp_sz, char **out_project) {
+    snprintf(tmp_dir, tmp_sz, "/tmp/cbm-md-mcp-XXXXXX");
+    if (!cbm_mkdtemp(tmp_dir)) {
+        return NULL;
+    }
+    char path[600];
+    snprintf(path, sizeof(path), "%s/parser.py", tmp_dir);
+    FILE *f = fopen(path, "w");
+    if (f) {
+        fputs("def parse():\n    pass\n", f);
+        fclose(f);
+    }
+    snprintf(path, sizeof(path), "%s/guide.md", tmp_dir);
+    f = fopen(path, "w");
+    if (f) {
+        fputs("---\ntitle: The Guide\ndocuments:\n  - parser.py\n---\n"
+              "# Guide\nIntro text.\n"
+              "## Setup\nRun it.\n",
+              f);
+        fclose(f);
+    }
+    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
+    if (!srv) {
+        return NULL;
+    }
+    char args[800];
+    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\"}", tmp_dir);
+    char *resp = cbm_mcp_handle_tool(srv, "index_repository", args);
+    free(resp);
+    *out_project = cbm_project_name_from_path(tmp_dir);
+    return srv;
+}
+
+static void cleanup_markdown_mcp_dir(const char *tmp_dir) {
+    char path[600];
+    snprintf(path, sizeof(path), "%s/parser.py", tmp_dir);
+    unlink(path);
+    snprintf(path, sizeof(path), "%s/guide.md", tmp_dir);
+    unlink(path);
+    rmdir(tmp_dir);
+}
+
+TEST(tool_get_document_section_whole_doc) {
+    char tmp[256];
+    char *project = NULL;
+    cbm_mcp_server_t *srv = setup_markdown_mcp(tmp, sizeof(tmp), &project);
+    ASSERT_NOT_NULL(srv);
+    ASSERT_NOT_NULL(project);
+
+    char args[600];
+    snprintf(args, sizeof(args),
+             "{\"project\":\"%s\",\"path\":\"guide.md\"}", project);
+    char *resp = cbm_mcp_handle_tool(srv, "get_document_section", args);
+    ASSERT_NOT_NULL(resp);
+    char *inner = extract_text_content(resp);
+    ASSERT_NOT_NULL(inner);
+    ASSERT_NOT_NULL(strstr(inner, "\"label\":\"Document\""));
+    ASSERT_NOT_NULL(strstr(inner, "\"title\":\"The Guide\""));
+    ASSERT_NOT_NULL(strstr(inner, "\"frontmatter\":{"));
+    /* frontmatter documents: parser.py resolved -> a DOCUMENTS edge listed. */
+    ASSERT_NOT_NULL(strstr(inner, "\"documents\":["));
+    /* Top-level heading is a child section. */
+    ASSERT_NOT_NULL(strstr(inner, "\"child_sections\":["));
+    ASSERT_NOT_NULL(strstr(inner, "Guide"));
+    free(inner);
+    free(resp);
+
+    free(project);
+    cbm_mcp_server_free(srv);
+    cleanup_markdown_mcp_dir(tmp);
+    PASS();
+}
+
+TEST(tool_get_document_section_by_heading) {
+    char tmp[256];
+    char *project = NULL;
+    cbm_mcp_server_t *srv = setup_markdown_mcp(tmp, sizeof(tmp), &project);
+    ASSERT_NOT_NULL(srv);
+    ASSERT_NOT_NULL(project);
+
+    char args[600];
+    snprintf(args, sizeof(args),
+             "{\"project\":\"%s\",\"path\":\"guide.md\",\"section\":\"Setup\"}", project);
+    char *resp = cbm_mcp_handle_tool(srv, "get_document_section", args);
+    ASSERT_NOT_NULL(resp);
+    char *inner = extract_text_content(resp);
+    ASSERT_NOT_NULL(inner);
+    ASSERT_NOT_NULL(strstr(inner, "\"label\":\"Section\""));
+    ASSERT_NOT_NULL(strstr(inner, "\"title\":\"Setup\""));
+    ASSERT_NOT_NULL(strstr(inner, "Run it"));
+    free(inner);
+    free(resp);
+
+    free(project);
+    cbm_mcp_server_free(srv);
+    cleanup_markdown_mcp_dir(tmp);
+    PASS();
+}
+
+TEST(tool_get_architecture_reports_doc_coverage) {
+    char tmp[256];
+    char *project = NULL;
+    cbm_mcp_server_t *srv = setup_markdown_mcp(tmp, sizeof(tmp), &project);
+    ASSERT_NOT_NULL(srv);
+    ASSERT_NOT_NULL(project);
+
+    char args[600];
+    snprintf(args, sizeof(args), "{\"project\":\"%s\"}", project);
+    char *resp = cbm_mcp_handle_tool(srv, "get_architecture", args);
+    ASSERT_NOT_NULL(resp);
+    char *inner = extract_text_content(resp);
+    ASSERT_NOT_NULL(inner);
+    ASSERT_NOT_NULL(strstr(inner, "\"doc_coverage\":{"));
+    ASSERT_NOT_NULL(strstr(inner, "\"total_documents\":1"));
+    ASSERT_NOT_NULL(strstr(inner, "\"documented_symbols\":"));
+    free(inner);
+    free(resp);
+
+    free(project);
+    cbm_mcp_server_free(srv);
+    cleanup_markdown_mcp_dir(tmp);
     PASS();
 }
 
@@ -3057,6 +3185,9 @@ SUITE(mcp) {
     RUN_TEST(tool_search_graph_includes_node_properties);
     RUN_TEST(tool_search_graph_query_honors_file_pattern_issue552);
     RUN_TEST(tool_search_graph_query_surfaces_section);
+    RUN_TEST(tool_get_document_section_whole_doc);
+    RUN_TEST(tool_get_document_section_by_heading);
+    RUN_TEST(tool_get_architecture_reports_doc_coverage);
     RUN_TEST(tool_query_graph_basic);
     RUN_TEST(tool_index_status_no_project);
     RUN_TEST(tool_index_status_includes_git_metadata);
