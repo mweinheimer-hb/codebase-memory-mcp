@@ -787,6 +787,41 @@ TEST(discover_new_ignore_patterns) {
     PASS();
 }
 
+TEST(discover_skip_markdown_gate) {
+    char *base = th_mktempdir("cbm_disc_mdgate");
+    ASSERT(base != NULL);
+
+    th_write_file(TH_PATH(base, "main.go"), "package main\n");
+    th_write_file(TH_PATH(base, "README.md"), "# Docs\n");
+    th_write_file(TH_PATH(base, "notes.markdown"), "# Notes\n");
+
+    /* Default (skip_markdown = false via {0}-style init): docs are discovered. */
+    cbm_discover_opts_t on = {.mode = CBM_MODE_FULL};
+    cbm_file_info_t *files = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_discover(base, &on, &files, &count), 0);
+    int md_on = 0;
+    for (int i = 0; i < count; i++) {
+        if (files[i].language == CBM_LANG_MARKDOWN) {
+            md_on++;
+        }
+    }
+    ASSERT_EQ(md_on, 2);
+    cbm_discover_free(files, count);
+
+    /* skip_markdown = true: the .go file remains, both markdown files gone. */
+    cbm_discover_opts_t off = {.mode = CBM_MODE_FULL, .skip_markdown = true};
+    files = NULL;
+    count = 0;
+    ASSERT_EQ(cbm_discover(base, &off, &files, &count), 0);
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ(files[0].language, CBM_LANG_GO);
+    cbm_discover_free(files, count);
+
+    th_cleanup(base);
+    PASS();
+}
+
 TEST(discover_generic_dirs_full_mode) {
     char *base = th_mktempdir("cbm_disc_genfull");
     ASSERT(base != NULL);
@@ -1100,6 +1135,7 @@ SUITE(discover) {
     RUN_TEST(discover_cbmignore_stacks);
     RUN_TEST(discover_symlink_skipped);
     RUN_TEST(discover_new_ignore_patterns);
+    RUN_TEST(discover_skip_markdown_gate);
     RUN_TEST(discover_generic_dirs_full_mode);
     RUN_TEST(discover_generic_dirs_fast_mode);
     RUN_TEST(discover_deploy_excluded_full_mode);

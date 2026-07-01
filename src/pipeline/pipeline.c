@@ -80,7 +80,8 @@ struct cbm_pipeline {
     char *branch_qn;
     cbm_index_mode_t mode;
     atomic_int cancelled;
-    bool persistence; /* write .codebase-memory/graph.db.zst after indexing */
+    bool persistence;     /* write .codebase-memory/graph.db.zst after indexing */
+    bool index_markdown;  /* discover .md/.markdown/.mdx (default true) */
 
     /* Indexing state (set during run) */
     cbm_gbuf_t *gbuf;
@@ -163,11 +164,18 @@ cbm_pipeline_t *cbm_pipeline_new(const char *repo_path, const char *db_path,
     p->branch_qn = cbm_git_context_branch_qn(p->project_name, &p->git_ctx);
     p->mode = mode;
     p->persistence = false;
+    p->index_markdown = true; /* on by default; MCP/CLI override from config */
     p->committed_nodes = -1;
     p->committed_edges = -1;
     atomic_init(&p->cancelled, 0);
 
     return p;
+}
+
+void cbm_pipeline_set_index_markdown(cbm_pipeline_t *p, bool enabled) {
+    if (p) {
+        p->index_markdown = enabled;
+    }
 }
 
 void cbm_pipeline_set_persistence(cbm_pipeline_t *p, bool enabled) {
@@ -1167,6 +1175,7 @@ int cbm_pipeline_run(cbm_pipeline_t *p) {
         .mode = p->mode,
         .ignore_file = NULL,
         .max_file_size = 0,
+        .skip_markdown = !p->index_markdown,
     };
     cbm_file_info_t *files = NULL;
     int file_count = 0;

@@ -842,6 +842,10 @@ void cbm_mcp_server_set_config(cbm_mcp_server_t *srv, struct cbm_config *cfg) {
     }
 }
 
+struct cbm_config *cbm_mcp_server_get_config(cbm_mcp_server_t *srv) {
+    return srv ? srv->config : NULL;
+}
+
 void cbm_mcp_server_free(cbm_mcp_server_t *srv) {
     if (!srv) {
         return;
@@ -3236,6 +3240,11 @@ static char *handle_index_repository(cbm_mcp_server_t *srv, const char *args) {
     }
     free(name_override);
     cbm_pipeline_set_persistence(p, persistence);
+    /* Honor the index_markdown config toggle (default on). */
+    if (srv->config) {
+        cbm_pipeline_set_index_markdown(
+            p, cbm_config_get_bool(srv->config, CBM_CONFIG_INDEX_MARKDOWN, true));
+    }
 
     char *project_name = heap_strdup(cbm_pipeline_project_name(p));
 
@@ -5063,6 +5072,10 @@ static void *autoindex_thread(void *arg) {
     if (!p) {
         cbm_log_warn("autoindex.err", "msg", "pipeline_create_failed");
         return NULL;
+    }
+    if (srv->config) {
+        cbm_pipeline_set_index_markdown(
+            p, cbm_config_get_bool(srv->config, CBM_CONFIG_INDEX_MARKDOWN, true));
     }
 
     /* Block until any concurrent pipeline finishes */

@@ -49,6 +49,11 @@ cbm_pipeline_t *cbm_pipeline_new(const char *repo_path, const char *db_path, cbm
  * When enabled, the pipeline writes a compressed artifact after indexing. */
 void cbm_pipeline_set_persistence(cbm_pipeline_t *p, bool enabled);
 
+/* Toggle discovery of markdown docs (.md/.markdown/.mdx) into Document/
+ * Section nodes. Default true; callers wire this from the index_markdown
+ * config key. */
+void cbm_pipeline_set_index_markdown(cbm_pipeline_t *p, bool enabled);
+
 /* Free a pipeline and all its internal state. NULL-safe. */
 void cbm_pipeline_free(cbm_pipeline_t *p);
 

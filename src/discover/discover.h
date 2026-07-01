@@ -109,6 +109,10 @@ typedef struct {
     cbm_index_mode_t mode;   /* CBM_MODE_FULL or CBM_MODE_FAST */
     const char *ignore_file; /* path to .cbmignore file, or NULL */
     int64_t max_file_size;   /* 0 = no limit */
+    /* Negative sense so a zero-initialized opts still discovers markdown (the
+     * default). The user-facing config key is the positive `index_markdown`;
+     * callers set skip_markdown = !index_markdown. */
+    bool skip_markdown; /* true = skip .md/.markdown/.mdx (Document/Section nodes) */
 } cbm_discover_opts_t;
 
 /* Walk a repository directory tree and discover all source files.

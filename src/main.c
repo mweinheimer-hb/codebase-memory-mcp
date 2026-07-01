@@ -171,6 +171,12 @@ static int watcher_index_fn(const char *project_name, const char *root_path, voi
         cbm_pipeline_unlock();
         return CBM_NOT_FOUND;
     }
+    /* Honor the index_markdown config toggle on watcher-driven reindexes too. */
+    cbm_config_t *wcfg = cbm_mcp_server_get_config(g_server);
+    if (wcfg) {
+        cbm_pipeline_set_index_markdown(
+            p, cbm_config_get_bool(wcfg, CBM_CONFIG_INDEX_MARKDOWN, true));
+    }
 
     int rc = cbm_pipeline_run(p);
     cbm_pipeline_free(p);

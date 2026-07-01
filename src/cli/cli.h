@@ -298,6 +298,7 @@ int cbm_config_delete(cbm_config_t *cfg, const char *key);
 #define CBM_CONFIG_AUTO_INDEX "auto_index"
 #define CBM_CONFIG_AUTO_INDEX_LIMIT "auto_index_limit"
 #define CBM_CONFIG_UI_LANG "ui-lang"
+#define CBM_CONFIG_INDEX_MARKDOWN "index_markdown"
 
 /* ── Subcommands (wired from main.c) ─────────────────────────── */
 

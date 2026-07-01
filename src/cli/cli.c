@@ -2824,6 +2824,8 @@ int cbm_cmd_config(int argc, char **argv) {
                "Max files for auto-indexing new projects");
         printf("  %-25s  default=%-10s  %s\n", CBM_CONFIG_UI_LANG, "auto",
                "Pin graph UI language: en, zh, or auto");
+        printf("  %-25s  default=%-10s  %s\n", CBM_CONFIG_INDEX_MARKDOWN, "true",
+               "Index .md/.markdown docs into the graph (Document/Section nodes)");
         return 0;
     }
 
@@ -2851,6 +2853,8 @@ int cbm_cmd_config(int argc, char **argv) {
                cbm_config_get(cfg, CBM_CONFIG_AUTO_INDEX_LIMIT, "50000"));
         printf("  %-25s = %-10s\n", CBM_CONFIG_UI_LANG,
                cbm_config_get(cfg, CBM_CONFIG_UI_LANG, "auto"));
+        printf("  %-25s = %-10s\n", CBM_CONFIG_INDEX_MARKDOWN,
+               cbm_config_get(cfg, CBM_CONFIG_INDEX_MARKDOWN, "true"));
     } else if (strcmp(argv[0], "get") == 0) {
         if (argc < MIN_ARGC_GET) {
             (void)fprintf(stderr, "Usage: config get <key>\n");

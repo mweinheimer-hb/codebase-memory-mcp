@@ -614,6 +614,12 @@ static void walk_dir_process_file(const char *abs_path, const char *rel_path, co
     if (lang == CBM_LANG_COUNT) {
         return;
     }
+    /* Single choke point for the index_markdown toggle: covers every caller
+     * (manual index_repository, auto-index, watcher reindex, CLI) since they
+     * all funnel file discovery through here. */
+    if (opts->skip_markdown && lang == CBM_LANG_MARKDOWN) {
+        return;
+    }
     fl_add(out, abs_path, rel_path, lang, size);
 }
 
