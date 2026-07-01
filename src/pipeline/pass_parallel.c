@@ -258,6 +258,31 @@ static void append_json_str_array(char *buf, size_t bufsize, size_t *pos, const 
     *pos = p;
 }
 
+/* Append a pre-serialized JSON value verbatim — unlike append_json_string,
+ * `raw` is NOT quoted/escaped: the caller guarantees it is already valid
+ * embeddable JSON (an object or array literal). Atomic like
+ * append_json_string: emitted only if the whole value fits. Mirrors
+ * pass_definitions.c::append_json_raw — keep both in sync. */
+static void append_json_raw(char *buf, size_t bufsize, size_t *pos, const char *key,
+                            const char *raw) {
+    if (!raw || raw[0] == '\0') {
+        return;
+    }
+    /* ,"key": + raw bytes */
+    size_t required = strlen(key) + strlen(raw) + PP_JSON_FIELD_OVERHEAD;
+    if (*pos + required + PP_ESC_SPACE > bufsize) {
+        return; /* whole value would not fit — skip it atomically */
+    }
+    size_t p = *pos;
+    int w = snprintf(buf + p, bufsize - p, ",\"%s\":%s", key, raw);
+    if (w <= 0 || (size_t)w >= bufsize - p) {
+        return;
+    }
+    p += (size_t)w;
+    buf[p] = '\0';
+    *pos = p;
+}
+
 static void build_def_props(char *buf, size_t bufsize, const CBMDefinition *def) {
     /* Complexity/loop/recursion metrics are meaningful only for Function/Method.
      * Gate the block so the millions of Macro/Field/Variable/Class/Enum nodes
@@ -293,7 +318,15 @@ static void build_def_props(char *buf, size_t bufsize, const CBMDefinition *def)
         return;
     }
     size_t pos = (size_t)n;
-    append_json_string(buf, bufsize, &pos, "docstring", def->docstring);
+    /* A Document's `docstring` slot carries pre-serialized frontmatter JSON
+     * (see cbm_extract_definitions), not prose — emit it under its own key,
+     * raw/unescaped, instead of quoting it as a "docstring" string. Mirrors
+     * pass_definitions.c — keep both in sync. */
+    if (def->label && strcmp(def->label, "Document") == 0) {
+        append_json_raw(buf, bufsize, &pos, "frontmatter", def->docstring);
+    } else {
+        append_json_string(buf, bufsize, &pos, "docstring", def->docstring);
+    }
     append_json_string(buf, bufsize, &pos, "signature", def->signature);
     append_json_string(buf, bufsize, &pos, "return_type", def->return_type);
     append_json_string(buf, bufsize, &pos, "parent_class", def->parent_class);

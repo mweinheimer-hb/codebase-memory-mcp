@@ -2609,6 +2609,118 @@ TEST(markdown_no_headings) {
     PASS();
 }
 
+/* --- Markdown Document node (title derivation, frontmatter) ---
+ * Frontmatter JSON rides in CBMDefinition.docstring (never otherwise set for
+ * a Module/Document def) rather than a dedicated struct field — see the
+ * comment at its assignment in cbm_extract_definitions(). */
+
+static const CBMDefinition *find_def_by_label(CBMFileResult *r, const char *label) {
+    for (int i = 0; i < r->defs.count; i++) {
+        if (strcmp(r->defs.items[i].label, label) == 0) {
+            return &r->defs.items[i];
+        }
+    }
+    return NULL;
+}
+
+TEST(markdown_document_label_not_module) {
+    CBMFileResult *r = extract("# Title\n", CBM_LANG_MARKDOWN, "t", "README.md");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT_EQ(count_defs_with_label(r, "Document"), 1);
+    ASSERT_EQ(count_defs_with_label(r, "Module"), 0);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_title_from_first_heading) {
+    CBMFileResult *r = extract("intro\n# My Guide\n## Sub\n", CBM_LANG_MARKDOWN, "t", "x.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *doc = find_def_by_label(r, "Document");
+    ASSERT_NOT_NULL(doc);
+    ASSERT_STR_EQ(doc->name, "My Guide");
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_title_from_filename_fallback) {
+    CBMFileResult *r = extract("Just prose, no heading.\n", CBM_LANG_MARKDOWN, "t", "getting-started.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *doc = find_def_by_label(r, "Document");
+    ASSERT_NOT_NULL(doc);
+    ASSERT_STR_EQ(doc->name, "getting-started");
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_title_frontmatter_wins_over_heading) {
+    CBMFileResult *r = extract("---\ntitle: Frontmatter Title\n---\n# Heading Title\n",
+                               CBM_LANG_MARKDOWN, "t", "x.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *doc = find_def_by_label(r, "Document");
+    ASSERT_NOT_NULL(doc);
+    ASSERT_STR_EQ(doc->name, "Frontmatter Title");
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_frontmatter_scalar_and_flow_array) {
+    CBMFileResult *r = extract("---\ntitle: My Doc\ntags: [alpha, beta]\n---\n# H\n",
+                               CBM_LANG_MARKDOWN, "t", "x.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *doc = find_def_by_label(r, "Document");
+    ASSERT_NOT_NULL(doc);
+    ASSERT_NOT_NULL(doc->docstring);
+    ASSERT_NOT_NULL(strstr(doc->docstring, "\"title\":\"My Doc\""));
+    ASSERT_NOT_NULL(strstr(doc->docstring, "\"tags\":[\"alpha\",\"beta\"]"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_frontmatter_block_array) {
+    CBMFileResult *r =
+        extract("---\ntags:\n  - alpha\n  - beta\n---\n# H\n", CBM_LANG_MARKDOWN, "t", "x.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *doc = find_def_by_label(r, "Document");
+    ASSERT_NOT_NULL(doc);
+    ASSERT_NOT_NULL(doc->docstring);
+    ASSERT_NOT_NULL(strstr(doc->docstring, "\"tags\":[\"alpha\",\"beta\"]"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_frontmatter_toml_variant) {
+    CBMFileResult *r =
+        extract("+++\ntitle = \"TOML Doc\"\n+++\n# H\n", CBM_LANG_MARKDOWN, "t", "x.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *doc = find_def_by_label(r, "Document");
+    ASSERT_NOT_NULL(doc);
+    ASSERT_NOT_NULL(doc->docstring);
+    /* TOML `key = "value"` isn't a `key: value` colon pair — the mini-parser
+     * only understands the colon shape, so no structured key is extracted,
+     * but the raw block is still preserved verbatim (nothing crashes or is
+     * silently lost). */
+    ASSERT_NOT_NULL(strstr(doc->docstring, "\"raw\":"));
+    ASSERT_NOT_NULL(strstr(doc->docstring, "TOML Doc"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_frontmatter_malformed_degrades) {
+    CBMFileResult *r =
+        extract("---\ntitle: unterminated\n# Heading\n", CBM_LANG_MARKDOWN, "t", "x.md");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    const CBMDefinition *doc = find_def_by_label(r, "Document");
+    ASSERT_NOT_NULL(doc);
+    /* No closing `---` -> the grammar never emits a metadata node at all, so
+     * there is nothing to parse; must not crash and must not fabricate a
+     * frontmatter object. */
+    ASSERT_NULL(doc->docstring);
+    cbm_free_result(r);
+    PASS();
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  * Python __init__.py Module QN collision regression
  * ═══════════════════════════════════════════════════════════════════ */
@@ -3335,6 +3447,14 @@ SUITE(extraction) {
     RUN_TEST(markdown_setext_headings);
     RUN_TEST(markdown_heading_content);
     RUN_TEST(markdown_no_headings);
+    RUN_TEST(markdown_document_label_not_module);
+    RUN_TEST(markdown_title_from_first_heading);
+    RUN_TEST(markdown_title_from_filename_fallback);
+    RUN_TEST(markdown_title_frontmatter_wins_over_heading);
+    RUN_TEST(markdown_frontmatter_scalar_and_flow_array);
+    RUN_TEST(markdown_frontmatter_block_array);
+    RUN_TEST(markdown_frontmatter_toml_variant);
+    RUN_TEST(markdown_frontmatter_malformed_degrades);
 
     /* __init__.py / index.ts Module QN collision regression */
     RUN_TEST(python_init_module_qn_not_collide_with_folder);

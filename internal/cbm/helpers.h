@@ -149,4 +149,27 @@ char *cbm_fqn_compute_source_lang(CBMArena *a, const char *project, const char *
 // Folder QN: project.dir_parts
 char *cbm_fqn_folder(CBMArena *a, const char *project, const char *rel_dir);
 
+// --- Markdown Document extraction ---
+
+// Extract Markdown heading name from an atx_heading or setext_heading node
+// (kind must be one of those two strings). Defined in extract_defs.c. Shared
+// with extract_markdown.c so heading text extraction has one implementation.
+char *cbm_md_heading_name(CBMArena *a, TSNode node, const char *kind, const char *source);
+
+// Find the document's first heading text (NULL if the document has none).
+// Defined in extract_markdown.c.
+char *cbm_md_first_heading_text(CBMArena *a, TSNode root, const char *source);
+
+// Derive a title from a file path by stripping directory and extension
+// (NULL if rel_path has no usable basename). Defined in extract_markdown.c.
+char *cbm_md_title_from_path(CBMArena *a, const char *rel_path);
+
+// Parse a document's YAML (`---`) or TOML (`+++`) frontmatter node, if
+// present, into a serialized JSON object (always includes a verbatim "raw"
+// field; understood flat scalar/array keys are added alongside it). Returns
+// NULL if the document has no frontmatter node. Sets *out_title to the
+// frontmatter's "title" value, or NULL if absent. Defined in
+// extract_markdown.c.
+char *cbm_md_frontmatter_json(CBMArena *a, TSNode root, const char *source, const char **out_title);
+
 #endif // CBM_HELPERS_H

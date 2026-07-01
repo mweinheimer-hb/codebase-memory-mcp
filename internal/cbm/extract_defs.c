@@ -3179,9 +3179,9 @@ static char *trim_heading_name(char *name) {
     return (name[0]) ? name : NULL;
 }
 
-// Extract Markdown heading name from atx_heading or setext_heading.
-static char *extract_markdown_heading_name(CBMArena *a, TSNode node, const char *kind,
-                                           const char *source) {
+// Extract Markdown heading name from atx_heading or setext_heading. Shared
+// with extract_markdown.c (Document title derivation) — see helpers.h.
+char *cbm_md_heading_name(CBMArena *a, TSNode node, const char *kind, const char *source) {
     char *name = NULL;
     if (strcmp(kind, "atx_heading") == 0) {
         name = extract_atx_heading_text(a, node, source);
@@ -3266,7 +3266,7 @@ static bool extract_config_class_def(CBMExtractCtx *ctx, TSNode node, const char
         name = find_xml_element_name(a, node, ctx->source);
     } else if (ctx->language == CBM_LANG_MARKDOWN &&
                (strcmp(kind, "atx_heading") == 0 || strcmp(kind, "setext_heading") == 0)) {
-        name = extract_markdown_heading_name(a, node, kind, ctx->source);
+        name = cbm_md_heading_name(a, node, kind, ctx->source);
         // A heading is a Section (a valid label), not a Class — keep the accurate
         // label rather than degrade it to match a test. The markdown repro asserts
         // "Class"; that assertion is the inaccurate side and is flagged for review.
@@ -6077,6 +6077,29 @@ void cbm_extract_definitions(CBMExtractCtx *ctx) {
     mod.end_line = ts_node_end_point(ctx->root).row + TS_LINE_OFFSET;
     mod.is_exported = true;
     mod.is_test = ctx->result->is_test_file;
+
+    // Markdown's per-file node is a Document, not a code Module: derive a
+    // real title (frontmatter `title:` > first heading > filename stem) and
+    // attach parsed frontmatter, if any. Frontmatter is never a prose comment,
+    // so it rides in `docstring` (always NULL for Module/Document defs today)
+    // rather than a new struct field — build_def_props emits it under the
+    // "frontmatter" property key, not "docstring".
+    if (ctx->language == CBM_LANG_MARKDOWN) {
+        mod.label = "Document";
+        const char *fm_title = NULL;
+        mod.docstring = cbm_md_frontmatter_json(a, ctx->root, ctx->source, &fm_title);
+        const char *title = fm_title;
+        if (!title || !title[0]) {
+            title = cbm_md_first_heading_text(a, ctx->root, ctx->source);
+        }
+        if (!title || !title[0]) {
+            title = cbm_md_title_from_path(a, ctx->rel_path);
+        }
+        if (title && title[0]) {
+            mod.name = title;
+        }
+    }
+
     cbm_defs_push(&ctx->result->defs, a, mod);
 
     // Walk AST for function/class definitions

@@ -16,7 +16,8 @@
  *   yaml     — Variable:2           (top-level keys)
  *   scss     — Variable:1           (one def extracted)
  *   sql      — Variable:1           (table reference node)
- *   markdown — Section:1            (heading node)
+ *   markdown — Section:1            (heading node; per-file node is a
+ *                                    Document, not a Module — see below)
  *   form     — Variable:1           (one variable def)
  *
  * PURE-DATA Module-only (only a Module node is created):
@@ -155,6 +156,7 @@ typedef struct {
     int ok;
     int total_nodes;
     int modules;
+    int documents; /* Markdown's per-file node (Module, relabeled) */
     int classes;
     int variables;
     int sections;
@@ -170,6 +172,7 @@ static GpgMetrics gpg_metrics_files(const GpgFile *files, int nfiles) {
         m.ok = 1;
         m.total_nodes = cbm_store_count_nodes(store, lp.project);
         m.modules = gpg_count_label(store, lp.project, "Module");
+        m.documents = gpg_count_label(store, lp.project, "Document");
         m.classes = gpg_count_label(store, lp.project, "Class");
         m.variables = gpg_count_label(store, lp.project, "Variable");
         m.sections = gpg_count_label(store, lp.project, "Section");
@@ -365,9 +368,12 @@ TEST(probe_markdown_section_node) {
                                             "\n"
                                             "Install with `npm install`.\n");
     ASSERT_TRUE(m.ok);
-    /* GREEN: Markdown headings produce Section nodes. */
+    /* GREEN: Markdown headings produce Section nodes; the per-file node is a
+     * Document (Markdown-specific relabel of the generic Module node), not a
+     * Module. */
     ASSERT_TRUE(m.sections >= 1);
-    ASSERT_TRUE(m.modules >= 1);
+    ASSERT_TRUE(m.documents >= 1);
+    ASSERT_TRUE(m.modules == 0);
     PASS();
 }
 
