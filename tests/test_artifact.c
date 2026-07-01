@@ -162,6 +162,96 @@ TEST(artifact_export_best_roundtrip) {
     PASS();
 }
 
+/* Markdown Document/Section nodes, their edges, and their frontmatter/md_refs
+ * properties must survive the export (index-strip + VACUUM INTO + zstd) and
+ * re-import intact — the same generic nodes/edges tables carry them, so this
+ * guards that the round-trip is genuinely content-agnostic. */
+TEST(artifact_markdown_roundtrip) {
+    setup_artifact_test();
+
+    /* Build a mixed code+markdown fixture and index it through the pipeline
+     * so real Document/Section nodes + DOCUMENTS/CONTAINS_SECTION edges +
+     * frontmatter properties exist. */
+    char path[1200];
+    snprintf(path, sizeof(path), "%s/parser.py", g_repo);
+    FILE *f = fopen(path, "w");
+    ASSERT_NOT_NULL(f);
+    fputs("def parse():\n    pass\n", f);
+    fclose(f);
+    snprintf(path, sizeof(path), "%s/guide.md", g_repo);
+    f = fopen(path, "w");
+    ASSERT_NOT_NULL(f);
+    fputs("---\ntitle: Guide\ndocuments:\n  - parser.py\n---\n"
+          "# Guide\nIntro.\n## Setup\nSteps.\n",
+          f);
+    fclose(f);
+
+    char mdb[1200];
+    snprintf(mdb, sizeof(mdb), "%s/md.db", g_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_repo, mdb, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    const char *proj = cbm_pipeline_project_name(p);
+    char proj_copy[256];
+    snprintf(proj_copy, sizeof(proj_copy), "%s", proj);
+
+    /* Baseline counts before export. */
+    cbm_store_t *pre = cbm_store_open_path(mdb);
+    ASSERT_NOT_NULL(pre);
+    cbm_node_t *docs = NULL;
+    int doc_pre = 0;
+    cbm_store_find_nodes_by_label(pre, proj_copy, "Document", &docs, &doc_pre);
+    cbm_store_free_nodes(docs, doc_pre);
+    cbm_node_t *secs = NULL;
+    int sec_pre = 0;
+    cbm_store_find_nodes_by_label(pre, proj_copy, "Section", &secs, &sec_pre);
+    cbm_store_free_nodes(secs, sec_pre);
+    int cs_pre = cbm_store_count_edges_by_type(pre, proj_copy, "CONTAINS_SECTION");
+    int docedge_pre = cbm_store_count_edges_by_type(pre, proj_copy, "DOCUMENTS");
+    cbm_store_close(pre);
+    ASSERT_GT(doc_pre, 0);
+    ASSERT_GT(sec_pre, 0);
+    ASSERT_GT(cs_pre, 0);
+    ASSERT_GT(docedge_pre, 0);
+
+    /* Export (BEST: strips indexes, VACUUM INTO, zstd -9) then re-import. */
+    ASSERT_EQ(cbm_artifact_export(mdb, g_repo, proj_copy, CBM_ARTIFACT_BEST), 0);
+    char import_db[1200];
+    snprintf(import_db, sizeof(import_db), "%s/md_imported.db", g_tmpdir);
+    ASSERT_EQ(cbm_artifact_import(g_repo, import_db), 0);
+
+    /* Everything survives the round-trip. */
+    cbm_store_t *post = cbm_store_open_path(import_db);
+    ASSERT_NOT_NULL(post);
+    cbm_node_t *docs2 = NULL;
+    int doc_post = 0;
+    cbm_store_find_nodes_by_label(post, proj_copy, "Document", &docs2, &doc_post);
+    ASSERT_EQ(doc_post, doc_pre);
+    /* frontmatter property rode along in the generic properties column. */
+    bool has_fm = false;
+    for (int i = 0; i < doc_post; i++) {
+        if (docs2[i].properties_json && strstr(docs2[i].properties_json, "\"frontmatter\":{")) {
+            has_fm = true;
+        }
+    }
+    ASSERT_TRUE(has_fm);
+    cbm_store_free_nodes(docs2, doc_post);
+
+    cbm_node_t *secs2 = NULL;
+    int sec_post = 0;
+    cbm_store_find_nodes_by_label(post, proj_copy, "Section", &secs2, &sec_post);
+    ASSERT_EQ(sec_post, sec_pre);
+    cbm_store_free_nodes(secs2, sec_post);
+
+    ASSERT_EQ(cbm_store_count_edges_by_type(post, proj_copy, "CONTAINS_SECTION"), cs_pre);
+    ASSERT_EQ(cbm_store_count_edges_by_type(post, proj_copy, "DOCUMENTS"), docedge_pre);
+    cbm_store_close(post);
+
+    cbm_pipeline_free(p);
+    cleanup_dir(g_tmpdir);
+    PASS();
+}
+
 TEST(artifact_exists_check) {
     setup_artifact_test();
     create_test_db(g_db);
@@ -321,6 +411,7 @@ TEST(artifact_null_safety) {
 SUITE(artifact) {
     RUN_TEST(artifact_export_fast_roundtrip);
     RUN_TEST(artifact_export_best_roundtrip);
+    RUN_TEST(artifact_markdown_roundtrip);
     RUN_TEST(artifact_exists_check);
     RUN_TEST(artifact_commit_hash);
     RUN_TEST(artifact_schema_version_mismatch);

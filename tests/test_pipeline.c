@@ -625,6 +625,54 @@ TEST(pipeline_definitions_properties) {
     PASS();
 }
 
+/* Backward-compat guard: a code-only repo must gain NONE of the markdown
+ * feature's node labels or edge types, and its code node/edge output must be
+ * unchanged. Indexes the same Go fixture the other pipeline tests use and
+ * asserts the markdown surface is entirely absent. */
+TEST(pipeline_code_only_no_markdown_drift) {
+    if (setup_test_repo() != 0) {
+        FAIL("failed to create temp dir");
+    }
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/test_codeonly.db", g_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_tmpdir, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+
+    /* No markdown node labels. */
+    cbm_node_t *tmp = NULL;
+    int n = 0;
+    cbm_store_find_nodes_by_label(s, project, "Document", &tmp, &n);
+    cbm_store_free_nodes(tmp, n);
+    ASSERT_EQ(n, 0);
+    tmp = NULL;
+    n = 0;
+    cbm_store_find_nodes_by_label(s, project, "Section", &tmp, &n);
+    cbm_store_free_nodes(tmp, n);
+    ASSERT_EQ(n, 0);
+
+    /* No markdown edge types. */
+    ASSERT_EQ(cbm_store_count_edges_by_type(s, project, "DOCUMENTS"), 0);
+    ASSERT_EQ(cbm_store_count_edges_by_type(s, project, "LINKS_TO"), 0);
+    ASSERT_EQ(cbm_store_count_edges_by_type(s, project, "CONTAINS_SECTION"), 0);
+
+    /* Code output still present (the fixture defines Serve/Help/main). */
+    cbm_node_t *funcs = NULL;
+    int func_count = 0;
+    cbm_store_find_nodes_by_label(s, project, "Function", &funcs, &func_count);
+    ASSERT_GT(func_count, 0);
+    cbm_store_free_nodes(funcs, func_count);
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_test_repo();
+    PASS();
+}
+
 /* Regression test: CBMDefinition.receiver is repurposed to carry pre-
  * serialized fenced-code/link JSON for markdown Section/Document defs (see
  * flush_markdown_refs in extract_defs.c) -- but build_def_props originally
@@ -6367,6 +6415,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_definitions_function_nodes);
     RUN_TEST(pipeline_definitions_defines_edges);
     RUN_TEST(pipeline_definitions_properties);
+    RUN_TEST(pipeline_code_only_no_markdown_drift);
     RUN_TEST(pipeline_markdown_frontmatter_and_refs_reach_properties);
     RUN_TEST(pipeline_doclinks_resolution);
     RUN_TEST(pipeline_def_props_valid_json_when_oversized);
