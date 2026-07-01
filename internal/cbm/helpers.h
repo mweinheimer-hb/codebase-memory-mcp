@@ -172,4 +172,19 @@ char *cbm_md_title_from_path(CBMArena *a, const char *rel_path);
 // extract_markdown.c.
 char *cbm_md_frontmatter_json(CBMArena *a, TSNode root, const char *source, const char **out_title);
 
+// Capture a fenced code block's language tag + body text into *out.
+// Defined in extract_markdown.c.
+void cbm_md_capture_fenced_code(CBMArena *a, TSNode node, const char *source,
+                                CBMMdCodeFence *out);
+
+// Scan raw prose text for CommonMark inline links and autolinks, appending
+// each into buf[*count] (up to max). Defined in extract_markdown.c.
+void cbm_md_scan_links_into(const char *text, CBMMdLink *buf, int *count, int max);
+
+// Serialize accumulated fenced-code/link captures into one JSON object
+// (see extract_markdown.c for the exact shape). Returns NULL if both arrays
+// are empty. Defined in extract_markdown.c.
+char *cbm_md_serialize_refs(CBMArena *a, const CBMMdCodeFence *fences, int fence_count,
+                            const CBMMdLink *links, int link_count);
+
 #endif // CBM_HELPERS_H

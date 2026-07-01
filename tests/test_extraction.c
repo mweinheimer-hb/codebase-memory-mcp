@@ -2800,6 +2800,89 @@ TEST(markdown_duplicate_heading_names_get_distinct_qns) {
     PASS();
 }
 
+/* --- Markdown fenced-code and link capture (capture only, no resolution) ---
+ * Captures are serialized as JSON onto the owning Section/Document's
+ * `receiver` field (repurposed, like docstring->frontmatter -- see
+ * flush_markdown_refs in extract_defs.c), not a separate array, so these
+ * tests check `receiver` via substring match rather than a struct array. */
+
+TEST(markdown_fenced_code_capture) {
+    CBMFileResult *r = extract("# Setup\n"
+                               "```python\nprint('hi')\n```\n",
+                               CBM_LANG_MARKDOWN, "t", "x.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *setup = find_section_nth(r, "Setup", 0);
+    ASSERT_NOT_NULL(setup);
+    ASSERT_NOT_NULL(setup->receiver);
+    ASSERT_NOT_NULL(strstr(setup->receiver, "\"lang\":\"python\""));
+    ASSERT_NOT_NULL(strstr(setup->receiver, "print"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_fenced_code_no_info_string) {
+    CBMFileResult *r = extract("```\nplain\n```\n", CBM_LANG_MARKDOWN, "t", "x.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *doc = find_def_by_label(r, "Document");
+    ASSERT_NOT_NULL(doc);
+    ASSERT_NOT_NULL(doc->receiver);
+    ASSERT_NOT_NULL(strstr(doc->receiver, "\"lang\":\"\""));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_link_capture_relative) {
+    CBMFileResult *r =
+        extract("# Docs\nSee [the guide](./guide.md) for details.\n", CBM_LANG_MARKDOWN, "t",
+                "x.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *docs = find_section_nth(r, "Docs", 0);
+    ASSERT_NOT_NULL(docs);
+    ASSERT_NOT_NULL(docs->receiver);
+    ASSERT_NOT_NULL(strstr(docs->receiver, "\"target\":\"./guide.md\""));
+    ASSERT_NOT_NULL(strstr(docs->receiver, "\"text\":\"the guide\""));
+    ASSERT_NOT_NULL(strstr(docs->receiver, "\"external\":false"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_link_external_is_flagged) {
+    CBMFileResult *r =
+        extract("[docs](https://example.com/docs)\n", CBM_LANG_MARKDOWN, "t", "x.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *doc = find_def_by_label(r, "Document");
+    ASSERT_NOT_NULL(doc);
+    ASSERT_NOT_NULL(doc->receiver);
+    ASSERT_NOT_NULL(strstr(doc->receiver, "\"external\":true"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_autolink_capture) {
+    CBMFileResult *r = extract("See <https://example.com/x> for more.\n", CBM_LANG_MARKDOWN, "t",
+                               "x.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *doc = find_def_by_label(r, "Document");
+    ASSERT_NOT_NULL(doc);
+    ASSERT_NOT_NULL(doc->receiver);
+    ASSERT_NOT_NULL(strstr(doc->receiver, "\"target\":\"https://example.com/x\""));
+    ASSERT_NOT_NULL(strstr(doc->receiver, "\"text\":\"\""));
+    ASSERT_NOT_NULL(strstr(doc->receiver, "\"external\":true"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_no_links_in_plain_paragraph) {
+    CBMFileResult *r = extract("Just a plain paragraph with no links at all.\n",
+                               CBM_LANG_MARKDOWN, "t", "x.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *doc = find_def_by_label(r, "Document");
+    ASSERT_NOT_NULL(doc);
+    ASSERT_NULL(doc->receiver);
+    cbm_free_result(r);
+    PASS();
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  * Python __init__.py Module QN collision regression
  * ═══════════════════════════════════════════════════════════════════ */
@@ -3537,6 +3620,12 @@ SUITE(extraction) {
     RUN_TEST(markdown_heading_nesting_three_levels);
     RUN_TEST(markdown_heading_siblings_share_parent);
     RUN_TEST(markdown_duplicate_heading_names_get_distinct_qns);
+    RUN_TEST(markdown_fenced_code_capture);
+    RUN_TEST(markdown_fenced_code_no_info_string);
+    RUN_TEST(markdown_link_capture_relative);
+    RUN_TEST(markdown_link_external_is_flagged);
+    RUN_TEST(markdown_autolink_capture);
+    RUN_TEST(markdown_no_links_in_plain_paragraph);
 
     /* __init__.py / index.ts Module QN collision regression */
     RUN_TEST(python_init_module_qn_not_collide_with_folder);

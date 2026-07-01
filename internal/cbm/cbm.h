@@ -317,6 +317,38 @@ typedef struct {
     CBMChannelDirection direction;
 } CBMChannel;
 
+// Markdown: a fenced code block, captured for later reference resolution
+// (e.g. a leading "// path/to/file.py"-style comment naming the file/symbol
+// the snippet is drawn from). Resolution happens in a later pipeline pass,
+// not here — this is capture only. Transient: built into a small local
+// stack buffer per Section/Document during extraction (see
+// extract_markdown_section in extract_defs.c) and immediately serialized
+// into that def's `receiver` field — never stored on CBMFileResult, whose
+// size is load-bearing elsewhere (see cbm_extract_definitions' comment on
+// why frontmatter similarly avoided a new CBMDefinition field).
+typedef struct {
+    const char *info_string; // language tag after the opening fence, or NULL
+    const char *content;     // fenced body text, raw/unescaped, or NULL
+    int start_line;
+} CBMMdCodeFence;
+
+#define CBM_MD_LINK_TARGET_BUF 256
+#define CBM_MD_LINK_TEXT_BUF 128
+
+// Markdown: an in-repo relative link or autolink extracted from prose text.
+// Only the inline `[text](dest)` and autolink `<scheme:...>` forms are
+// captured — reference-style links (`[text][ref]`) are out of scope for the
+// deliberately narrow scanner (see cbm_md_scan_links_into in
+// extract_markdown.c). Transient, same rationale as CBMMdCodeFence above —
+// fixed-size buffers (rather than arena strings) since these are always
+// built and consumed within one stack-local array, never retained.
+typedef struct {
+    char target[CBM_MD_LINK_TARGET_BUF];  // raw link destination text (path or URL)
+    char link_text[CBM_MD_LINK_TEXT_BUF]; // the link's display text, or empty if none
+    bool has_link_text;                   // false for autolinks (no separate display text)
+    bool is_external;                     // true for http(s):// — never resolved to an edge
+} CBMMdLink;
+
 // Rust: impl Trait for Struct
 typedef struct {
     const char *trait_name;  // trait name (raw text)

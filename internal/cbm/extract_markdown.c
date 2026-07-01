@@ -1,6 +1,7 @@
 /*
- * extract_markdown.c — Markdown Document-level extraction: title derivation
- * and YAML/TOML frontmatter parsing.
+ * extract_markdown.c — Markdown Document-level extraction: title derivation,
+ * YAML/TOML frontmatter parsing, fenced-code-block capture, and link
+ * scanning.
  *
  * The vendored tree-sitter-markdown grammar already gives us structurally
  * parsed frontmatter (minus_metadata for `---`, plus_metadata for `+++`) as a
@@ -13,12 +14,20 @@
  * the zero-dependency guardrail. Anything it does not understand is left out
  * of the structured object but the frontmatter's raw text is always preserved
  * verbatim so no information is silently dropped.
+ *
+ * Fenced-code-block and link capture here is CAPTURE ONLY: this file builds
+ * a serialized JSON blob (attached to the owning Section/Document's
+ * `receiver` field by extract_defs.c — see flush_markdown_refs there);
+ * resolving the captures into DOCUMENTS/LINKS_TO graph edges happens in a
+ * later pipeline pass, once the full-project registry exists to resolve
+ * against.
  */
 #include "cbm.h"
 #include "arena.h"
 #include "helpers.h"
 #include "tree_sitter/api.h"
-#include "foundation/str_util.h" // cbm_json_escape
+#include "foundation/constants.h" // TS_LINE_OFFSET
+#include "foundation/str_util.h"  // cbm_json_escape
 
 #include <stdio.h>
 #include <string.h>
@@ -260,4 +269,153 @@ char *cbm_md_frontmatter_json(CBMArena *a, TSNode root, const char *source,
     }
 
     return md_serialize_frontmatter(a, entries, entry_count, raw);
+}
+
+// Capture a fenced code block's language tag + body text into *out. Called
+// on a `fenced_code_block` node found as a direct child of a section (see
+// extract_markdown_section in extract_defs.c) — nested occurrences (e.g.
+// inside a list item) are not walked into; deliberately narrow scope.
+void cbm_md_capture_fenced_code(CBMArena *a, TSNode node, const char *source,
+                                CBMMdCodeFence *out) {
+    TSNode info = cbm_find_child_by_kind(node, "info_string");
+    TSNode body = cbm_find_child_by_kind(node, "code_fence_content");
+    memset(out, 0, sizeof(*out));
+    out->info_string = ts_node_is_null(info) ? NULL : cbm_node_text(a, info, source);
+    out->content = ts_node_is_null(body) ? NULL : cbm_node_text(a, body, source);
+    out->start_line = (int)ts_node_start_point(node).row + TS_LINE_OFFSET;
+}
+
+// Does `dest` look like an external URL (never resolved to a graph edge)?
+static bool md_is_external_url(const char *dest) {
+    return strncmp(dest, "http://", 7) == 0 || strncmp(dest, "https://", 8) == 0;
+}
+
+// Strip a trailing ` "title"` suffix some links carry after the
+// destination, e.g. `(./guide.md "See the guide")` -> `./guide.md`.
+static void md_strip_link_title(char *dest) {
+    char *space = strchr(dest, ' ');
+    if (space) {
+        *space = '\0';
+    }
+}
+
+// Scan `text` for CommonMark inline links `[text](dest)` and autolinks
+// `<scheme:...>`, appending each into buf[*count] (up to max). Reference-
+// style links (`[text][ref]`) are not resolved -- the vendored grammar is
+// block-only (no inline grammar), so there is no parsed reference-
+// definition table to resolve against here, and a general reference
+// resolver is out of scope for this deliberately narrow scanner.
+void cbm_md_scan_links_into(const char *text, CBMMdLink *buf, int *count, int max) {
+    if (!text) {
+        return;
+    }
+    const char *p = text;
+    while (*p && *count < max) {
+        if (*p == '[') {
+            const char *text_start = p + 1;
+            const char *close = strchr(text_start, ']');
+            if (close && close[1] == '(') {
+                const char *dest_start = close + 2;
+                const char *dest_end = strchr(dest_start, ')');
+                if (dest_end && dest_end > dest_start) {
+                    char dest[CBM_MD_LINK_TARGET_BUF];
+                    size_t dlen = (size_t)(dest_end - dest_start);
+                    if (dlen >= sizeof(dest)) {
+                        dlen = sizeof(dest) - 1;
+                    }
+                    memcpy(dest, dest_start, dlen);
+                    dest[dlen] = '\0';
+                    md_strip_link_title(dest);
+                    if (dest[0]) {
+                        CBMMdLink *link = &buf[(*count)++];
+                        memset(link, 0, sizeof(*link));
+                        strncpy(link->target, dest, sizeof(link->target) - 1);
+                        size_t tlen = (size_t)(close - text_start);
+                        if (tlen >= sizeof(link->link_text)) {
+                            tlen = sizeof(link->link_text) - 1;
+                        }
+                        memcpy(link->link_text, text_start, tlen);
+                        link->has_link_text = true;
+                        link->is_external = md_is_external_url(link->target);
+                    }
+                    p = dest_end + 1;
+                    continue;
+                }
+            }
+        } else if (*p == '<') {
+            const char *close = strchr(p + 1, '>');
+            if (close && close > p + 1) {
+                char dest[CBM_MD_LINK_TARGET_BUF];
+                size_t dlen = (size_t)(close - p - 1);
+                if (dlen >= sizeof(dest)) {
+                    dlen = sizeof(dest) - 1;
+                }
+                memcpy(dest, p + 1, dlen);
+                dest[dlen] = '\0';
+                if (md_is_external_url(dest)) {
+                    CBMMdLink *link = &buf[(*count)++];
+                    memset(link, 0, sizeof(*link));
+                    strncpy(link->target, dest, sizeof(link->target) - 1);
+                    link->has_link_text = false;
+                    link->is_external = true;
+                    p = close + 1;
+                    continue;
+                }
+            }
+        }
+        p++;
+    }
+}
+
+// Serialize accumulated fenced-code/link captures into one JSON object:
+// {"code_fences":[{"lang":...,"content":...}],"links":[{"target":...,"text":...,"external":bool}]}
+// Either array is omitted if empty. Returns NULL if both are empty.
+char *cbm_md_serialize_refs(CBMArena *a, const CBMMdCodeFence *fences, int fence_count,
+                            const CBMMdLink *links, int link_count) {
+    if (fence_count == 0 && link_count == 0) {
+        return NULL;
+    }
+    enum { CBM_MD_REFS_JSON_BUF = 4096 };
+    char *buf = cbm_arena_alloc(a, CBM_MD_REFS_JSON_BUF);
+    if (!buf) {
+        return NULL;
+    }
+    char esc[CBM_MD_REFS_JSON_BUF];
+    size_t pos = 0;
+    pos += (size_t)snprintf(buf + pos, CBM_MD_REFS_JSON_BUF - pos, "{");
+    bool wrote_any = false;
+    if (fence_count > 0) {
+        pos += (size_t)snprintf(buf + pos, CBM_MD_REFS_JSON_BUF - pos, "\"code_fences\":[");
+        for (int i = 0; i < fence_count && pos < CBM_MD_REFS_JSON_BUF - 1; i++) {
+            cbm_json_escape(esc, sizeof(esc), fences[i].info_string ? fences[i].info_string : "");
+            char lang_esc[CBM_MD_REFS_JSON_BUF];
+            snprintf(lang_esc, sizeof(lang_esc), "%s", esc);
+            cbm_json_escape(esc, sizeof(esc), fences[i].content ? fences[i].content : "");
+            pos += (size_t)snprintf(buf + pos, CBM_MD_REFS_JSON_BUF - pos,
+                                    "%s{\"lang\":\"%s\",\"content\":\"%s\"}", i > 0 ? "," : "",
+                                    lang_esc, esc);
+        }
+        pos += (size_t)snprintf(buf + pos, CBM_MD_REFS_JSON_BUF - pos, "]");
+        wrote_any = true;
+    }
+    if (link_count > 0 && pos < CBM_MD_REFS_JSON_BUF - 1) {
+        pos += (size_t)snprintf(buf + pos, CBM_MD_REFS_JSON_BUF - pos, "%s\"links\":[",
+                                wrote_any ? "," : "");
+        for (int i = 0; i < link_count && pos < CBM_MD_REFS_JSON_BUF - 1; i++) {
+            cbm_json_escape(esc, sizeof(esc), links[i].target);
+            char target_esc[CBM_MD_REFS_JSON_BUF];
+            snprintf(target_esc, sizeof(target_esc), "%s", esc);
+            cbm_json_escape(esc, sizeof(esc), links[i].has_link_text ? links[i].link_text : "");
+            pos += (size_t)snprintf(buf + pos, CBM_MD_REFS_JSON_BUF - pos,
+                                    "%s{\"target\":\"%s\",\"text\":\"%s\",\"external\":%s}",
+                                    i > 0 ? "," : "", target_esc, esc,
+                                    links[i].is_external ? "true" : "false");
+        }
+        pos += (size_t)snprintf(buf + pos, CBM_MD_REFS_JSON_BUF - pos, "]");
+    }
+    if (pos < CBM_MD_REFS_JSON_BUF - 1) {
+        buf[pos++] = '}';
+    }
+    buf[pos < CBM_MD_REFS_JSON_BUF ? pos : CBM_MD_REFS_JSON_BUF - 1] = '\0';
+    return buf;
 }

@@ -5546,6 +5546,43 @@ static void push_class_body_children(TSNode node, const CBMLangSpec *spec, walk_
     }
 }
 
+// Find a def's index in result->defs by QN (linear scan — result->defs is a
+// flat, unindexed array during extraction; per-file def counts are small
+// enough that this is not a hot path). Returns -1 if not found.
+static int find_def_idx_by_qn(CBMFileResult *result, const char *qn) {
+    if (!qn) {
+        return -1;
+    }
+    for (int i = 0; i < result->defs.count; i++) {
+        if (result->defs.items[i].qualified_name &&
+            strcmp(result->defs.items[i].qualified_name, qn) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// Serialize accumulated fenced-code/link captures onto the def identified by
+// `qn` (its `receiver` field — never otherwise set for a markdown Section/
+// Document def, see push_markdown_heading_def and cbm_extract_definitions),
+// then reset the accumulation buffers. A no-op if nothing was accumulated.
+// `result->defs.items` may have been reallocated by an intervening
+// cbm_defs_push since `qn`'s def was created — always re-resolve by QN
+// rather than caching a pointer/index across pushes.
+static void flush_markdown_refs(CBMExtractCtx *ctx, const char *qn, CBMMdCodeFence *fences,
+                                int *fence_count, CBMMdLink *links, int *link_count) {
+    if (*fence_count == 0 && *link_count == 0) {
+        return;
+    }
+    int idx = find_def_idx_by_qn(ctx->result, qn);
+    if (idx >= 0) {
+        ctx->result->defs.items[idx].receiver =
+            cbm_md_serialize_refs(ctx->arena, fences, *fence_count, links, *link_count);
+    }
+    *fence_count = 0;
+    *link_count = 0;
+}
+
 // Walk one markdown `section` node's direct children in document order,
 // extracting each heading as a Section nested under the current enclosing
 // scope (the most recently seen heading in THIS section, or the scope
@@ -5556,24 +5593,50 @@ static void push_class_body_children(TSNode node, const CBMLangSpec *spec, walk_
 // resolve on a later pop. A section with no heading at all (the grammar's
 // anonymous wrapper for pre-heading content, or a headingless document)
 // creates no def and transparently passes its enclosing scope through.
-// Other content (paragraph, fenced_code_block, list, table, ...) is not
-// walked further — no other node type is a definition source.
+//
+// Fenced code blocks and paragraph links are also captured here (for later
+// resolution into DOCUMENTS/LINKS_TO edges — see extract_markdown.c), tagged
+// implicitly by WHICH def they get flushed onto rather than by an explicit
+// enclosing-QN field. Bounded local buffers, flushed onto the current
+// heading's def just before moving to the next heading (so content between
+// two headings sharing one `section` — the adjacent-setext-headings case —
+// attaches to the right one, not whichever is current when the loop ends).
+// Only DIRECT children are captured — content nested inside a list item,
+// table cell, or block quote is not walked into; deliberately narrow scope.
 static void extract_markdown_section(CBMExtractCtx *ctx, TSNode node, walk_defs_frame_t *stack,
                                      int *top, const char *enclosing_qn) {
     const char *current_qn = enclosing_qn;
+    enum { CBM_MD_SECTION_MAX_REFS = 16 };
+    CBMMdCodeFence fence_buf[CBM_MD_SECTION_MAX_REFS];
+    int fence_count = 0;
+    CBMMdLink link_buf[CBM_MD_SECTION_MAX_REFS];
+    int link_count = 0;
+
     uint32_t cc = ts_node_child_count(node);
     for (uint32_t i = 0; i < cc; i++) {
         TSNode child = ts_node_child(node, i);
         const char *kind = ts_node_type(child);
         if (strcmp(kind, "atx_heading") == 0 || strcmp(kind, "setext_heading") == 0) {
+            flush_markdown_refs(ctx, current_qn, fence_buf, &fence_count, link_buf, &link_count);
             char *name = cbm_md_heading_name(ctx->arena, child, kind, ctx->source);
             if (name && name[0]) {
                 current_qn = push_markdown_heading_def(ctx, child, name, current_qn);
             }
         } else if (strcmp(kind, "section") == 0 && *top < CBM_WALK_DEFS_STACK_CAP) {
             stack[(*top)++] = (walk_defs_frame_t){child, current_qn};
+        } else if (strcmp(kind, "fenced_code_block") == 0 &&
+                  fence_count < CBM_MD_SECTION_MAX_REFS) {
+            cbm_md_capture_fenced_code(ctx->arena, child, ctx->source, &fence_buf[fence_count]);
+            fence_count++;
+        } else if (strcmp(kind, "paragraph") == 0) {
+            TSNode inline_node = cbm_find_child_by_kind(child, "inline");
+            if (!ts_node_is_null(inline_node)) {
+                char *text = cbm_node_text(ctx->arena, inline_node, ctx->source);
+                cbm_md_scan_links_into(text, link_buf, &link_count, CBM_MD_SECTION_MAX_REFS);
+            }
         }
     }
+    flush_markdown_refs(ctx, current_qn, fence_buf, &fence_count, link_buf, &link_count);
 }
 
 // ASCII case-insensitive equality vs a lowercase literal (CFML attribute names
