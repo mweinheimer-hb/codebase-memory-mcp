@@ -571,6 +571,22 @@ CBMFileResult *cbm_extract_file(const char *source, int source_len, CBMLanguage 
     // agree (e.g. Outer.java -> module "proj", not "proj.Outer"). Other
     // languages are unchanged.
     result->module_qn = cbm_fqn_module_source_lang(a, project, rel_path, language);
+    // Markdown Document/Section QNs derive from module_qn, which (like every
+    // language) strips the file extension — so `parser.md` and `parser.py` in
+    // the same directory would both compute to `proj.parser` and COLLIDE (the
+    // Document node clobbering the code Module node, since the graph dedups by
+    // QN). Fold the extension in as a trailing segment for markdown only
+    // (`parser.md` -> `proj.parser.md`) so a doc never collides with a
+    // same-stem code file. Markdown has no LSP resolver and emits no
+    // calls/usages, so nothing downstream depends on the stripped form.
+    if (language == CBM_LANG_MARKDOWN) {
+        const char *base = strrchr(rel_path, '/');
+        base = base ? base + 1 : rel_path;
+        const char *ext = strrchr(base, '.');
+        if (ext && ext[1]) {
+            result->module_qn = cbm_fqn_compute(a, project, rel_path, ext + 1);
+        }
+    }
     result->is_test_file = cbm_is_test_file(rel_path, language);
 
     // Build extraction context

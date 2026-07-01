@@ -687,6 +687,141 @@ TEST(pipeline_markdown_frontmatter_and_refs_reach_properties) {
     PASS();
 }
 
+/* Find the Document node whose file_path basename matches `basename`. Caller
+ * must NOT free the returned pointer's backing (it points into `docs`). */
+static const cbm_node_t *find_doc_by_basename(cbm_node_t *docs, int count, const char *basename) {
+    for (int i = 0; i < count; i++) {
+        const char *fp = docs[i].file_path;
+        if (!fp) {
+            continue;
+        }
+        const char *base = strrchr(fp, '/');
+        base = base ? base + 1 : fp;
+        if (strcmp(base, basename) == 0) {
+            return &docs[i];
+        }
+    }
+    return NULL;
+}
+
+/* pass_doclinks: end-to-end resolution of frontmatter documents:, markdown
+ * links, path co-location, and the pending-links fallback. */
+TEST(pipeline_doclinks_resolution) {
+    char tmpdir[256];
+    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cbm_test_doclinks_XXXXXX");
+    if (!cbm_mkdtemp(tmpdir)) {
+        FAIL("failed to create temp dir");
+    }
+
+    char path[512];
+    /* A code file to point documentation at. */
+    snprintf(path, sizeof(path), "%s/parser.py", tmpdir);
+    FILE *f = fopen(path, "w");
+    ASSERT_NOT_NULL(f);
+    fputs("def parse():\n    pass\n", f);
+    fclose(f);
+
+    /* guide.md: frontmatter documents: parser.py (resolves -> DOCUMENTS) + a
+     * markdown link to notes.md (resolves -> LINKS_TO). */
+    snprintf(path, sizeof(path), "%s/guide.md", tmpdir);
+    f = fopen(path, "w");
+    ASSERT_NOT_NULL(f);
+    fputs("---\ndocuments:\n  - parser.py\n---\n"
+          "# Guide\nSee [the notes](./notes.md).\n",
+          f);
+    fclose(f);
+
+    /* notes.md: a doc-to-doc link target. */
+    snprintf(path, sizeof(path), "%s/notes.md", tmpdir);
+    f = fopen(path, "w");
+    ASSERT_NOT_NULL(f);
+    fputs("# Notes\nSome notes.\n", f);
+    fclose(f);
+
+    /* auth/ package + auth.md documenting it -> co-location DOCUMENTS edge to
+     * the sibling folder. */
+    snprintf(path, sizeof(path), "%s/auth", tmpdir);
+    cbm_mkdir(path);
+    snprintf(path, sizeof(path), "%s/auth/service.py", tmpdir);
+    f = fopen(path, "w");
+    ASSERT_NOT_NULL(f);
+    fputs("def serve():\n    pass\n", f);
+    fclose(f);
+    snprintf(path, sizeof(path), "%s/auth.md", tmpdir);
+    f = fopen(path, "w");
+    ASSERT_NOT_NULL(f);
+    fputs("# Auth\nDocumentation for the auth package.\n", f);
+    fclose(f);
+
+    /* orphan.md: frontmatter points at a nonexistent target -> pending_links. */
+    snprintf(path, sizeof(path), "%s/orphan.md", tmpdir);
+    f = fopen(path, "w");
+    ASSERT_NOT_NULL(f);
+    fputs("---\ndocuments:\n  - does/not/exist.py\n---\n# Orphan\n", f);
+    fclose(f);
+
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/test_doclinks.db", tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmpdir, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+
+    cbm_store_t *s = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+
+    /* Explicit frontmatter ref + co-location both emit DOCUMENTS edges. */
+    ASSERT_GT(cbm_store_count_edges_by_type(s, project, "DOCUMENTS"), 0);
+    /* The markdown link guide.md -> parser.md emits a LINKS_TO edge. */
+    ASSERT_GT(cbm_store_count_edges_by_type(s, project, "LINKS_TO"), 0);
+
+    cbm_node_t *docs = NULL;
+    int doc_count = 0;
+    ASSERT_EQ(cbm_store_find_nodes_by_label(s, project, "Document", &docs, &doc_count),
+             CBM_STORE_OK);
+
+    /* orphan.md's unresolved ref is recorded as pending_links, not dropped. */
+    const cbm_node_t *orphan = find_doc_by_basename(docs, doc_count, "orphan.md");
+    ASSERT_NOT_NULL(orphan);
+    ASSERT_NOT_NULL(orphan->properties_json);
+    ASSERT_NOT_NULL(strstr(orphan->properties_json, "\"pending_links\""));
+    ASSERT_NOT_NULL(strstr(orphan->properties_json, "does/not/exist.py"));
+
+    /* guide.md's ref DID resolve, so it must have NO pending_links. */
+    const cbm_node_t *guide = find_doc_by_basename(docs, doc_count, "guide.md");
+    ASSERT_NOT_NULL(guide);
+    if (guide->properties_json) {
+        ASSERT_NULL(strstr(guide->properties_json, "\"pending_links\""));
+    }
+
+    /* Co-location edge (auth.md -> auth/ folder) carries the low-confidence
+     * marker distinguishing it from explicit links. */
+    const cbm_node_t *auth_doc = find_doc_by_basename(docs, doc_count, "auth.md");
+    ASSERT_NOT_NULL(auth_doc);
+    cbm_edge_t *coloc = NULL;
+    int coloc_count = 0;
+    ASSERT_EQ(cbm_store_find_edges_by_source_type(s, auth_doc->id, "DOCUMENTS", &coloc,
+                                                  &coloc_count),
+             CBM_STORE_OK);
+    ASSERT_GT(coloc_count, 0);
+    bool found_coloc = false;
+    for (int i = 0; i < coloc_count; i++) {
+        if (coloc[i].properties_json &&
+            strstr(coloc[i].properties_json, "path_colocation") &&
+            strstr(coloc[i].properties_json, "0.3")) {
+            found_coloc = true;
+        }
+    }
+    ASSERT_TRUE(found_coloc);
+    cbm_store_free_edges(coloc, coloc_count);
+
+    cbm_store_free_nodes(docs, doc_count);
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    th_rmtree(tmpdir);
+    PASS();
+}
+
 /* Node properties must remain VALID JSON even when a definition's serialized
  * properties exceed the fixed 2 KB build buffer. Found on the Linux kernel:
  * 135 nodes (50-param functions with struct-typed signatures) had properties
@@ -6233,6 +6368,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_definitions_defines_edges);
     RUN_TEST(pipeline_definitions_properties);
     RUN_TEST(pipeline_markdown_frontmatter_and_refs_reach_properties);
+    RUN_TEST(pipeline_doclinks_resolution);
     RUN_TEST(pipeline_def_props_valid_json_when_oversized);
     RUN_TEST(pipeline_edge_props_valid_json);
     /* Complexity propagation pass (Tier B) */
